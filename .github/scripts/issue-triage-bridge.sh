@@ -728,9 +728,23 @@ triage_answered() { # triage_answered <number> [since-epoch] [strict]; prints 1 
 # runner's clock would make that reply look older than the request (#1195
 # review). Falls back to the current time when the payload has no timestamp.
 event_activity_at() { # event_activity_at <event-json> <comment|edited>
-  iso=$(printf '%s' "$1" | jq -r --arg k "$2" '
-    if $k == "comment" then (.comment.created_at // "")
-    else (.issue.updated_at // "") end' 2>/dev/null) || iso=""
+  ev="$1"; kind="$2"; iso=""
+  if [ "$kind" = "comment" ]; then
+    cid=$(printf '%s' "$ev" | jq -r '.comment.id // ""' 2>/dev/null) || cid=""
+    if [ -n "$cid" ]; then
+      live=$(gh api --paginate "repos/$REPO/issues/$number/comments?per_page=100" 2>/dev/null) || live=""
+      if [ -n "$live" ]; then
+        iso=$(printf '%s' "$live" | jq -r --arg cid "$cid" '
+          .[]? | select((.id | tostring) == $cid) | (.updated_at // .created_at // "")' 2>/dev/null | tail -1) || iso=""
+      fi
+    fi
+    # The event payload is the version at creation; an edit before the runner
+    # started is only visible in the live comment (the same version the signal
+    # hashes). Fall back to the payload when the comment is gone or unreadable.
+    [ -n "$iso" ] || iso=$(printf '%s' "$ev" | jq -r '(.comment.updated_at // .comment.created_at // "")' 2>/dev/null) || iso=""
+  else
+    iso=$(printf '%s' "$ev" | jq -r '(.issue.updated_at // "")' 2>/dev/null) || iso=""
+  fi
   if [ -n "$iso" ]; then
     at=$(date -d "$iso" +%s 2>/dev/null) || at=""
     case "$at" in '' | *[!0-9]*) : ;; *) printf '%s' "$at"; return 0 ;; esac
