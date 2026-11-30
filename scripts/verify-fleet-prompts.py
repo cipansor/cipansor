@@ -133,19 +133,20 @@ def main(api_func=api, builder=None, require_key=True):
 
 
 class _SelfTestBuilder:
-    def __init__(self, prompt, tarball):
+    def __init__(self, prompt, tarball, new_prompt=None):
         self.prompt = prompt
         self.tarball = tarball
+        self.new_prompt_text = new_prompt
 
     def new_prompt(self, name, live):
-        return live
+        return live if self.new_prompt_text is None else self.new_prompt_text
 
     def tarball_members(self, aid):
         return {"prompt.txt": self.tarball.encode()}
 
 
 def self_test():
-    """Prove `main` rejects a stale tarball even when the API prompt matches."""
+    """Exercise every exit path of `main` without the live API."""
     prompt = (
         "SASARAN (WAJIB saat payload kosong)\n"
         "Sertakan penanda tetap `<!-- sdlc:triase -->`\n"
@@ -159,15 +160,86 @@ def self_test():
             return listing
         return {"id": "self-test", "prompt": prompt}
 
-    stale = main(api_func=fake_api, builder=_SelfTestBuilder(prompt, "stale"), require_key=False)
-    if stale != 1:
-        print("SELF-TEST FAIL: stale tarball was accepted", file=sys.stderr)
-        return 1
-    matching = main(
-        api_func=fake_api, builder=_SelfTestBuilder(prompt, prompt), require_key=False
+    def missing_api(path):
+        return {"automations": []}
+
+    failures = []
+
+    def expect(label, got, want):
+        if got != want:
+            failures.append(f"{label}: expected {want}, got {got}")
+
+    saved_key = os.environ.pop("OPENHANDS_API_KEY", None)
+    try:
+        expect(
+            "no key",
+            main(
+                api_func=fake_api,
+                builder=_SelfTestBuilder(prompt, prompt),
+                require_key=True,
+            ),
+            2,
+        )
+    finally:
+        if saved_key is not None:
+            os.environ["OPENHANDS_API_KEY"] = saved_key
+
+    expect(
+        "missing automation",
+        main(
+            api_func=missing_api,
+            builder=_SelfTestBuilder(prompt, prompt),
+            require_key=False,
+        ),
+        1,
     )
-    if matching != 0:
-        print("SELF-TEST FAIL: matching tarball was rejected", file=sys.stderr)
+
+    missing_marker = prompt.replace("triage-gate-", "")
+    expect(
+        "missing marker",
+        main(
+            api_func=lambda path: (
+                listing
+                if path == ""
+                else {"id": "self-test", "prompt": missing_marker}
+            ),
+            builder=_SelfTestBuilder(missing_marker, missing_marker),
+            require_key=False,
+        ),
+        1,
+    )
+
+    expect(
+        "byte drift",
+        main(
+            api_func=fake_api,
+            builder=_SelfTestBuilder(prompt, prompt, new_prompt=prompt + "\n"),
+            require_key=False,
+        ),
+        1,
+    )
+    expect(
+        "stale tarball",
+        main(
+            api_func=fake_api,
+            builder=_SelfTestBuilder(prompt, "stale"),
+            require_key=False,
+        ),
+        1,
+    )
+    expect(
+        "matching",
+        main(
+            api_func=fake_api,
+            builder=_SelfTestBuilder(prompt, prompt),
+            require_key=False,
+        ),
+        0,
+    )
+
+    if failures:
+        for failure in failures:
+            print(f"SELF-TEST FAIL: {failure}", file=sys.stderr)
         return 1
     print("OK self-test")
     return 0
