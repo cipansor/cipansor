@@ -2007,7 +2007,10 @@ describe('fleet contracts', () => {
     expect(wf).toContain('id: api_key');
     expect(wf).toContain('echo "present=false" >> "$GITHUB_OUTPUT"');
     expect(wf).toContain('echo "present=true" >> "$GITHUB_OUTPUT"');
-    const push = wf.slice(wf.indexOf('Push the archive'));
+    const stepStart = wf.indexOf('      - name: Push the archive');
+    expect(stepStart).toBeGreaterThan(-1);
+    const nextStep = wf.indexOf('\n      - name:', stepStart + 1);
+    const push = wf.slice(stepStart, nextStep === -1 ? undefined : nextStep);
     const condition = push.match(/^\s*if:\s*(.+)$/m)?.[1].trim();
     expect(condition).toBe("steps.api_key.outputs.present == 'true' && inputs.dry_run == false");
     if (!condition) return;
