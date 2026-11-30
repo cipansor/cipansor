@@ -2008,9 +2008,25 @@ describe('fleet contracts', () => {
     expect(wf).toContain('echo "present=false" >> "$GITHUB_OUTPUT"');
     expect(wf).toContain('echo "present=true" >> "$GITHUB_OUTPUT"');
     const push = wf.slice(wf.indexOf('Push the archive'));
-    expect(push).toContain(
-      "if: steps.api_key.outputs.present == 'true' && inputs.dry_run == false"
+    const condition = push.match(/^\s*if:\s*(.+)$/m)?.[1].trim();
+    expect(condition).toBe("steps.api_key.outputs.present == 'true' && inputs.dry_run == false");
+    if (!condition) return;
+    const gate = new Function(
+      'present',
+      'dryRun',
+      `return ${condition
+        .replace('steps.api_key.outputs.present', 'present')
+        .replace('inputs.dry_run', 'dryRun')};`
     );
+    const table: Array<[string, boolean, boolean]> = [
+      ['true', false, true],
+      ['true', true, false],
+      ['false', false, false],
+      ['false', true, false],
+    ];
+    for (const [present, dryRun, expected] of table) {
+      expect(gate(present, dryRun)).toBe(expected);
+    }
   });
 
   it('wires the label guard, acknowledgement and basmalah into workflows', () => {
@@ -6428,6 +6444,74 @@ describe('issue-triage-bridge.sh', () => {
         GH_STUB_BODY_EDIT_JSON: bodyEdit,
         GH_STUB_RAW_COMMENTS_JSON: reply,
         GH_STUB_SEARCH: '2026-11-30T10:00:05Z 818',
+        GH_STUB_STATE_LABELS: 'open bug question',
+        CURL_STUB_RUNS: '{"runs":[{"id":"r1","status":"COMPLETED"}]}',
+      },
+      ['--sweep']
+    );
+    expect(second.status).toBe(0);
+    expect(second.calls).toContain('DISPATCH');
+    expect(second.kv['triage-retry-818']).toBeUndefined();
+  });
+
+  it('keeps the webhook time when the edit history lags behind it', () => {
+    // The API history still says 10:00:05 while the event payload says 10:00:25;
+    // the bot replied at 10:00:20. The event time is the lower bound, so the
+    // reply must not be accepted as an answer to the newer edit.
+    const event = JSON.stringify({
+      action: 'edited',
+      sender: { login: 'reporter' },
+      issue: { number: 818, body: 'body', updated_at: '2026-11-30T10:00:25Z' },
+      changes: { body: { from: 'old' } },
+    });
+    const bodyEdit = JSON.stringify({
+      data: {
+        repository: {
+          issue: {
+            createdAt: '2026-11-30T10:00:00Z',
+            userContentEdits: {
+              nodes: [{ editedAt: '2026-11-30T10:00:05Z', editor: { login: 'reporter' } }],
+            },
+          },
+        },
+      },
+    });
+    const reply = JSON.stringify([
+      {
+        id: 78,
+        user: { login: 'cipansor-bot' },
+        body: '<!-- sdlc:triase -->',
+        created_at: '2026-11-30T10:00:20Z',
+        updated_at: '2026-11-30T10:00:20Z',
+      },
+    ]);
+    const first = runBridge(
+      {
+        KV_SEED: {
+          'triage-sweep-818': {
+            signal: signal('before'),
+            run: 'r1',
+            run_at: 1796032800,
+          },
+        },
+        GH_STUB_BODY: 'body',
+        GH_STUB_BODY_EDIT_JSON: bodyEdit,
+        GH_STUB_RAW_COMMENTS_JSON: reply,
+        CURL_STUB_RUNS: '{"runs":[{"id":"r1","status":"RUNNING"}]}',
+      },
+      ['--edited'],
+      event
+    );
+    expect(first.status).toBe(0);
+    expect(first.kv['triage-retry-818']).toMatchObject({ activity_at: 1796032825 });
+
+    const second = runBridge(
+      {
+        KV_SEED: first.kv,
+        GH_STUB_BODY: 'body',
+        GH_STUB_BODY_EDIT_JSON: bodyEdit,
+        GH_STUB_RAW_COMMENTS_JSON: reply,
+        GH_STUB_SEARCH: '2026-11-30T10:00:25Z 818',
         GH_STUB_STATE_LABELS: 'open bug question',
         CURL_STUB_RUNS: '{"runs":[{"id":"r1","status":"COMPLETED"}]}',
       },
