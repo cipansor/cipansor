@@ -652,14 +652,22 @@ run_status() { # run_status <run-id>
 # The issue's `updated_at` moves on any label write, so it cannot date a body
 # answer. The latest `userContentEdits` node is the body's own write time; a body
 # that was never edited falls back to the issue's `createdAt`.
-body_answered_at() { # body_answered_at <number>; prints the latest body edit epoch, 0 if unreadable
+body_answered_at() { # body_answered_at <number> [actor]; latest edit, or that actor's latest, 0 if unreadable
   owner=$(printf '%s' "$REPO" | cut -d/ -f1)
   name=$(printf '%s' "$REPO" | cut -d/ -f2)
+  actor="${2:-}"
   out=$(gh api graphql \
-    -f query="query{repository(owner:\"$owner\",name:\"$name\"){issue(number:$1){createdAt userContentEdits(last:1){nodes{editedAt}}}}}" \
+    -f query="query{repository(owner:\"$owner\",name:\"$name\"){issue(number:$1){createdAt userContentEdits(last:20){nodes{editedAt editor{login}}}}}}" \
     2>/dev/null) || { printf '0'; return 0; }
   at=$(printf '%s' "$out" \
-    | jq -r '(.data.repository.issue.userContentEdits.nodes[-1].editedAt // .data.repository.issue.createdAt // empty) | try fromdateiso8601 catch 0' \
+    | jq -r --arg actor "$actor" '
+        .data.repository.issue as $issue
+        | if $actor != "" then
+            ([$issue.userContentEdits.nodes[]? | select((.editor.login // "") == $actor) | .editedAt] | last // empty)
+          else
+            ($issue.userContentEdits.nodes[-1].editedAt // $issue.createdAt // empty)
+          end
+        | try fromdateiso8601 catch 0' \
       2>/dev/null) || at=0
   case "$at" in '' | *[!0-9]*) at=0 ;; esac
   printf '%s' "$at"
@@ -747,7 +755,7 @@ event_activity_at() { # event_activity_at <event-json> <comment|edited>
     # edit before the runner starts changes the body the signal hashes. Use the
     # latest `userContentEdits` time (the body's own write), falling back to the
     # payload only when that history is unreadable (#1195 review).
-    body_at=$(body_answered_at "$number" 2>/dev/null) || body_at=0
+    body_at=$(body_answered_at "$number" "$sender" 2>/dev/null) || body_at=0
     case "$body_at" in '' | *[!0-9]*) body_at=0 ;; esac
     if [ "$body_at" -gt 0 ]; then
       printf '%s' "$body_at"

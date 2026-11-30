@@ -6231,7 +6231,9 @@ describe('issue-triage-bridge.sh', () => {
         repository: {
           issue: {
             createdAt: '2026-11-30T10:00:00Z',
-            userContentEdits: { nodes: [{ editedAt: '2026-11-30T10:00:25Z' }] },
+            userContentEdits: {
+              nodes: [{ editedAt: '2026-11-30T10:00:25Z', editor: { login: 'reporter' } }],
+            },
           },
         },
       },
@@ -6279,6 +6281,77 @@ describe('issue-triage-bridge.sh', () => {
     );
     expect(second.status).toBe(0);
     expect(second.calls).toContain('DISPATCH');
+    expect(second.kv['triage-retry-818']).toBeUndefined();
+  });
+
+  it('ignores a bot basmalah edit when dating a reporter body edit', () => {
+    // The reporter edited at 10:00:05; the bot replied at 10:00:20; the basmalah
+    // workflow edited the body at 10:00:25. The reply answers the reporter's
+    // edit, so the bot edit must not move the cutoff past the reply.
+    const event = JSON.stringify({
+      action: 'edited',
+      sender: { login: 'reporter' },
+      issue: { number: 818, body: 'body', updated_at: '2026-11-30T10:00:05Z' },
+      changes: { body: { from: 'old' } },
+    });
+    const bodyEdit = JSON.stringify({
+      data: {
+        repository: {
+          issue: {
+            createdAt: '2026-11-30T10:00:00Z',
+            userContentEdits: {
+              nodes: [
+                { editedAt: '2026-11-30T10:00:05Z', editor: { login: 'reporter' } },
+                { editedAt: '2026-11-30T10:00:25Z', editor: { login: 'cipansor-bot' } },
+              ],
+            },
+          },
+        },
+      },
+    });
+    const reply = JSON.stringify([
+      {
+        id: 78,
+        user: { login: 'cipansor-bot' },
+        body: '<!-- sdlc:triase -->',
+        created_at: '2026-11-30T10:00:20Z',
+        updated_at: '2026-11-30T10:00:20Z',
+      },
+    ]);
+    const first = runBridge(
+      {
+        KV_SEED: {
+          'triage-sweep-818': {
+            signal: signal('before'),
+            run: 'r1',
+            run_at: 1796032800,
+          },
+        },
+        GH_STUB_BODY: 'body',
+        GH_STUB_BODY_EDIT_JSON: bodyEdit,
+        GH_STUB_RAW_COMMENTS_JSON: reply,
+        CURL_STUB_RUNS: '{"runs":[{"id":"r1","status":"RUNNING"}]}',
+      },
+      ['--edited'],
+      event
+    );
+    expect(first.status).toBe(0);
+    expect(first.kv['triage-retry-818']).toMatchObject({ activity_at: 1796032805 });
+
+    const second = runBridge(
+      {
+        KV_SEED: first.kv,
+        GH_STUB_BODY: 'body',
+        GH_STUB_BODY_EDIT_JSON: bodyEdit,
+        GH_STUB_RAW_COMMENTS_JSON: reply,
+        GH_STUB_SEARCH: '2026-11-30T10:00:05Z 818',
+        GH_STUB_STATE_LABELS: 'open bug question',
+        CURL_STUB_RUNS: '{"runs":[{"id":"r1","status":"COMPLETED"}]}',
+      },
+      ['--sweep']
+    );
+    expect(second.status).toBe(0);
+    expect(second.calls).not.toContain('DISPATCH');
     expect(second.kv['triage-retry-818']).toBeUndefined();
   });
 
