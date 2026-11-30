@@ -743,6 +743,16 @@ event_activity_at() { # event_activity_at <event-json> <comment|edited>
     # hashes). Fall back to the payload when the comment is gone or unreadable.
     [ -n "$iso" ] || iso=$(printf '%s' "$ev" | jq -r '(.comment.updated_at // .comment.created_at // "")' 2>/dev/null) || iso=""
   else
+    # The payload's `issue.updated_at` is the time of this event; a later body
+    # edit before the runner starts changes the body the signal hashes. Use the
+    # latest `userContentEdits` time (the body's own write), falling back to the
+    # payload only when that history is unreadable (#1195 review).
+    body_at=$(body_answered_at "$number" 2>/dev/null) || body_at=0
+    case "$body_at" in '' | *[!0-9]*) body_at=0 ;; esac
+    if [ "$body_at" -gt 0 ]; then
+      printf '%s' "$body_at"
+      return 0
+    fi
     iso=$(printf '%s' "$ev" | jq -r '(.issue.updated_at // "")' 2>/dev/null) || iso=""
   fi
   if [ -n "$iso" ]; then
