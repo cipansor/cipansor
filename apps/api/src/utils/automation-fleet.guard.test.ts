@@ -1640,7 +1640,13 @@ describe('issue-triage-bridge.sh --recover-ready', () => {
     // The recovery pass acts on it.
     const { calls, out, kv } = runBridge(
       {
-        KV_SEED: { 'triage-sweep-818': { signal: signal('edited'), run: 'pending', extra: { pending: 'label' } } },
+        KV_SEED: {
+          'triage-sweep-818': {
+            signal: signal('edited'),
+            run: 'pending',
+            extra: { pending: 'label' },
+          },
+        },
         GH_STUB_STATE_LABELS: 'open bug ready priority:high',
         GH_STUB_BODY: 'edited',
       },
@@ -1659,7 +1665,11 @@ describe('issue-triage-bridge.sh --recover-ready', () => {
     const { calls, out, kv } = runBridge(
       {
         KV_SEED: {
-          'triage-sweep-818': { signal: signal('edited'), run: 'pending', extra: { pending: 'activity' } },
+          'triage-sweep-818': {
+            signal: signal('edited'),
+            run: 'pending',
+            extra: { pending: 'activity' },
+          },
         },
         GH_STUB_STATE_LABELS: 'open bug ready priority:high',
         GH_STUB_BODY: 'edited',
@@ -1678,7 +1688,11 @@ describe('issue-triage-bridge.sh --recover-ready', () => {
     const { calls, kv } = runBridge(
       {
         KV_SEED: {
-          'triage-sweep-818': { signal: signal('edited'), run: 'pending', extra: { pending: 'label' } },
+          'triage-sweep-818': {
+            signal: signal('edited'),
+            run: 'pending',
+            extra: { pending: 'label' },
+          },
         },
         GH_STUB_STATE_LABELS: 'open bug ready priority:high',
         GH_STUB_BODY: 'edited',
@@ -4969,7 +4983,13 @@ describe('issue-triage-bridge.sh', () => {
       {
         GH_STUB_SEARCH: '2026-10-14T02:14:15Z 818',
         GH_STUB_BODY: 'edited',
-        KV_SEED: { 'triage-sweep-818': { signal: signal('edited'), run: 'pending', extra: { pending: 'activity' } } },
+        KV_SEED: {
+          'triage-sweep-818': {
+            signal: signal('edited'),
+            run: 'pending',
+            extra: { pending: 'activity' },
+          },
+        },
         CURL_STUB_RUNS: '{"runs":[]}',
         MAX_INFLIGHT: '1',
       },
@@ -5972,4 +5992,3 @@ describe('issue-triage-bridge.sh native issues.opened marker', () => {
     expect(out).toContain('cleared the native marker');
   });
 });
-
