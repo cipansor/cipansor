@@ -5787,6 +5787,102 @@ describe('issue-triage-bridge.sh', () => {
     expect(kv['triage-retry-818']).toMatchObject({ kind: 'label' });
   });
 
+  it('requires a reply after a queued mention, not just after the old run', () => {
+    // The old run answered at 10:00:00; the maintainer mentioned the bot at
+    // 10:00:30 while it was still running. The 10:00:00 answer must not satisfy
+    // the mention, even with the run-clock tolerance (#1195 review).
+    const answerAt = 1796000000;
+    const answerIso = new Date(answerAt * 1000).toISOString().replace('.000Z', 'Z');
+    const { calls, kv } = runBridge(
+      {
+        KV_SEED: {
+          'triage-sweep-818': {
+            signal: signal('before'),
+            run: 'r1',
+            run_at: 1795999990,
+          },
+          'triage-retry-818': {
+            signal: signal('after'),
+            at: 1796000030,
+            activity_at: 1796000030,
+            mention: true,
+            kind: 'activity',
+          },
+        },
+        GH_STUB_SEARCH: '2026-11-30T10:00:30Z 818',
+        GH_STUB_STATE_LABELS: 'open bug question',
+        GH_STUB_BODY: 'after',
+        GH_STUB_RAW_COMMENTS_JSON: JSON.stringify([
+          {
+            id: 1,
+            user: { login: 'cipansor-bot' },
+            body: '<!-- sdlc:triase -->',
+            created_at: answerIso,
+            updated_at: answerIso,
+          },
+        ]),
+        CURL_STUB_RUNS: '{"runs":[{"id":"r1","status":"COMPLETED"}]}',
+      },
+      ['--sweep']
+    );
+    expect(calls).toContain('DISPATCH');
+    expect(kv['triage-retry-818']).toBeUndefined();
+    expect(kv['triage-sweep-818']).toMatchObject({
+      signal: signal('after'),
+      run: 'run-1',
+    });
+  });
+
+  it('does not treat a basmalah prepend as a triage answer', () => {
+    const summary = '<!-- sdlc:triase -->\n\n## Triase\nold';
+    const body = `Bismillah\n\n${summary}`;
+    const event = JSON.stringify({
+      action: 'edited',
+      sender: { login: 'cipansor-bot' },
+      issue: { number: 818, body },
+      changes: { body: { from: summary } },
+    });
+    const { calls, kv } = runBridge(
+      { GH_STUB_BODY: body, GH_STUB_RAW_COMMENTS_JSON: '[]' },
+      ['--edited'],
+      event
+    );
+    expect(calls).not.toContain('DISPATCH');
+    expect(kv['triage-sweep-818']).toBeUndefined();
+  });
+
+  it('finalises a bot summary edit with the new hash and keeps side slots', () => {
+    const body = '<!-- sdlc:triase -->\n\n## Triase\nnew';
+    const event = JSON.stringify({
+      action: 'edited',
+      sender: { login: 'cipansor-bot' },
+      issue: { number: 818, body },
+      changes: { body: { from: 'old body' } },
+    });
+    const { calls, kv } = runBridge(
+      {
+        KV_SEED: {
+          'triage-sweep-818': {
+            signal: signal('old body'),
+            run: 'r1',
+            run_at: 1796000000,
+            extra: { conflict: 'c1' },
+          },
+        },
+        GH_STUB_BODY: body,
+        GH_STUB_RAW_COMMENTS_JSON: '[]',
+      },
+      ['--edited'],
+      event
+    );
+    expect(calls).not.toContain('DISPATCH');
+    expect(kv['triage-sweep-818']).toMatchObject({
+      signal: signal(body),
+      run: '',
+      extra: { conflict: 'c1' },
+    });
+  });
+
   it('records a finished checkpoint when the triage body edit arrives', () => {
     const body = '<!-- sdlc:triase -->\n\n## Triase\nok';
     const event = JSON.stringify({
