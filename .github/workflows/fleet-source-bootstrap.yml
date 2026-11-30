@@ -65,6 +65,10 @@ jobs:
         env:
           OPENHANDS_API_KEY: ${{ secrets.OPENHANDS_API_KEY }}
         run: |
+          if [ -z "${OPENHANDS_API_KEY:-}" ]; then
+            echo "::warning::OPENHANDS_API_KEY is not set; skipping the live prompt verification."
+            exit 0
+          fi
           python3 scripts/verify-fleet-prompts.py
 
       - name: Summarise the archive
