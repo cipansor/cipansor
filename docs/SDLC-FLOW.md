@@ -331,13 +331,27 @@ repositori privat:
 tidak punya request body, jadi nomor issue di body dispatch tidak sampai ke run.
 Jembatan kini menulis target eksplisit ke KV `triage-target-<n>` sebelum
 dispatch; prompt SDLC 15 membacanya lebih dulu (sebelum inferensi `SASARAN`).
-Checkpoint `pending` juga membawa alasan di `triage-pending-kind-<n>`: deferral
-`activity` pada issue `ready` difinalkan (bukan di-dispatch ulang), sedangkan
-deferral `label` tetap dipulihkan. Jalur label melewati dispatch bila issue itu
-sudah punya run `RUNNING`/`PENDING`, dan prompt SDLC 15 mencatat koreksi
-labelnya di `triage-gate-<n>` agar label bot sendiri tidak memicu triase ulang.
+Checkpoint `pending` menyimpan alasan di `extra.pending` (bukan kunci KV
+terpisah, agar satu fakta punya satu rumah): deferral `activity` pada issue
+`ready` difinalkan (bukan di-dispatch ulang), sedangkan deferral `label` tetap
+dipulihkan; mention `@cipansor-bot` tetap didispatch. Jalur label, komentar,
+suntingan, dan sweep melewati dispatch bila issue itu sudah punya run
+`RUNNING`/`PENDING`; prompt SDLC 15 mencatat koreksi labelnya di
+`triage-gate-<n>` agar label bot sendiri tidak memicu triase ulang (best-effort:
+bila `$OPENHANDS_API_KEY` tidak tersedia di run, penjaga jembatan yang menahan).
+
+**Triase ganda `issues.opened` (#1195).** Trigger native automation memulai run
+pertama tanpa checkpoint jembatan, sehingga sweep per jam bisa men-dispatch run
+kedua untuk issue yang sama sebelum run pertama berkomentar. Workflow jembatan
+kini ikut `issues.opened` dan menulis penanda `triage-native-<n>`; sweep, jalur
+label, dan jalur komentar/suntingan menunggu selama penanda masih segar
+(`NATIVE_GRACE`, default 900 dtk), dan penanda dihapus begitu komentar triase
+`<!-- sdlc:triase -->` tiba. Mention maintainer tetap melewati penanda.
+
 Karena `DEPLOY=true` manual, `scripts/verify-fleet-prompts.py` membaca balik
-prompt live dan gagal bila penanda wajib hilang; workflow
+prompt live dan gagal bila penanda wajib hilang **atau** bila prompt live tidak
+sama byte-per-byte dengan keluaran `scripts/deploy-sdlc-agents.py` (drift dua
+arah: repo tertinggal maupun live lebih baru); workflow
 `fleet-source-bootstrap` menjalankannya. Perbaikan jangka panjang tetap
 `POST /dispatch` yang menerima body target (permintaan platform).
 

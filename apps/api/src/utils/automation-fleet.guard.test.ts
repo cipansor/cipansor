@@ -1639,7 +1639,7 @@ describe('issue-triage-bridge.sh --recover-ready', () => {
     // The recovery pass acts on it.
     const { calls, out, kv } = runBridge(
       {
-        KV_SEED: { 'triage-sweep-818': { signal: signal('edited'), run: 'pending' } },
+        KV_SEED: { 'triage-sweep-818': { signal: signal('edited'), run: 'pending', extra: { pending: 'label' } } },
         GH_STUB_STATE_LABELS: 'open bug ready priority:high',
         GH_STUB_BODY: 'edited',
       },
@@ -1658,8 +1658,7 @@ describe('issue-triage-bridge.sh --recover-ready', () => {
     const { calls, out, kv } = runBridge(
       {
         KV_SEED: {
-          'triage-sweep-818': { signal: signal('edited'), run: 'pending' },
-          'triage-pending-kind-818': { kind: 'activity' },
+          'triage-sweep-818': { signal: signal('edited'), run: 'pending', extra: { pending: 'activity' } },
         },
         GH_STUB_STATE_LABELS: 'open bug ready priority:high',
         GH_STUB_BODY: 'edited',
@@ -1669,7 +1668,6 @@ describe('issue-triage-bridge.sh --recover-ready', () => {
     expect(calls).not.toContain('DISPATCH');
     expect(out).toContain('deferred activity dispatch is moot');
     expect(kv['triage-sweep-818']).toEqual({ signal: signal('edited'), run: '' });
-    expect(kv['triage-pending-kind-818']).toBeUndefined();
   });
 
   it('still recovers a deferred *label* dispatch on a ready issue', () => {
@@ -1679,8 +1677,7 @@ describe('issue-triage-bridge.sh --recover-ready', () => {
     const { calls, kv } = runBridge(
       {
         KV_SEED: {
-          'triage-sweep-818': { signal: signal('edited'), run: 'pending' },
-          'triage-pending-kind-818': { kind: 'label' },
+          'triage-sweep-818': { signal: signal('edited'), run: 'pending', extra: { pending: 'label' } },
         },
         GH_STUB_STATE_LABELS: 'open bug ready priority:high',
         GH_STUB_BODY: 'edited',
@@ -4175,10 +4172,8 @@ describe('issue-triage-bridge.sh', () => {
     );
     expect(kv['triage-sweep-818']).toMatchObject({
       run: 'pending',
-      extra: { conflict: 'c1' },
+      extra: { conflict: 'c1', pending: 'label' },
     });
-    // A label deferral is recoverable on a ready issue, so its kind is `label`.
-    expect(kv['triage-pending-kind-818']).toEqual({ kind: 'label' });
   });
 
   it('keeps a foreign `at` field when the side writer records a run', () => {
@@ -4961,17 +4956,16 @@ describe('issue-triage-bridge.sh', () => {
     expect(deferred.kv['triage-sweep-818']).toMatchObject({
       signal: signal('edited'),
       run: 'pending',
+      extra: { pending: 'activity' },
     });
     // The first-deferral time is stamped so the sweep can order it (K25, #872).
     expect(typeof (deferred.kv['triage-sweep-818'] as { at?: unknown }).at).toBe('number');
-    // An activity deferral is moot once the issue becomes ready (#1194 → #1191).
-    expect(deferred.kv['triage-pending-kind-818']).toEqual({ kind: 'activity' });
 
     const resumed = runBridge(
       {
         GH_STUB_SEARCH: '2026-10-14T02:14:15Z 818',
         GH_STUB_BODY: 'edited',
-        KV_SEED: { 'triage-sweep-818': { signal: signal('edited'), run: 'pending' } },
+        KV_SEED: { 'triage-sweep-818': { signal: signal('edited'), run: 'pending', extra: { pending: 'activity' } } },
         CURL_STUB_RUNS: '{"runs":[]}',
         MAX_INFLIGHT: '1',
       },
@@ -5007,6 +5001,7 @@ describe('issue-triage-bridge.sh', () => {
       signal: signal('edited'),
       run: 'pending',
       at: 1700000000,
+      extra: { pending: 'activity' },
     });
     expect(calls).not.toContain('POST_MARKER');
     expect(calls).not.toContain('PATCH_BODY');
@@ -5890,3 +5885,87 @@ describe('lifecycle cleanup is wired into a workflow', () => {
     expect(wf).toContain('secrets.CIPANSOR_BOT_TOKEN || github.token');
   });
 });
+
+describe('issue-triage-bridge.sh native issues.opened marker', () => {
+  // The automation's own `issues.opened` trigger starts a run without a bridge
+  // checkpoint. The bridge marks the issue so the sweep/label/comment paths do
+  // not start a second run for the same episode (#1195).
+  const now = () => Math.floor(Date.now() / 1000);
+  const openedEvent = (number = 818) =>
+    JSON.stringify({ action: 'opened', sender: { login: 'adminypc' }, issue: { number } });
+  const commentEvent = (sender: string, body: string) =>
+    JSON.stringify({
+      action: 'created',
+      sender: { login: sender },
+      issue: { number: 818, labels: [{ name: 'bug' }, { name: 'priority:high' }] },
+      comment: { body },
+    });
+
+  it('marks the issue when the native issues.opened trigger starts a run', () => {
+    const { kv, out } = runBridge({}, ['--opened'], openedEvent());
+    expect(kv['triage-native-818']).toMatchObject({ at: expect.any(Number) });
+    expect(out).toContain('native issues.opened run owns');
+  });
+
+  it('does not dispatch the sweep while the native marker is fresh', () => {
+    const { calls, out } = runBridge(
+      {
+        KV_SEED: { 'triage-native-818': { at: now() } },
+        GH_STUB_SEARCH: '2026-10-14T02:14:15Z 818',
+        GH_STUB_BODY: 'new issue',
+      },
+      ['--sweep']
+    );
+    expect(calls).not.toContain('DISPATCH');
+    expect(out).toContain('native issues.opened run is still in flight');
+  });
+
+  it('does not dispatch a label while the native marker is fresh', () => {
+    const { calls, out } = runBridge(
+      { KV_SEED: { 'triage-native-818': { at: now() } } },
+      ['--stdin'],
+      JSON.stringify({
+        action: 'labeled',
+        sender: { login: 'cipansor-bot' },
+        label: { name: 'priority:high' },
+        issue: { number: 818, labels: [{ name: 'bug' }, { name: 'priority:high' }] },
+      })
+    );
+    expect(calls).not.toContain('DISPATCH');
+    expect(out).toContain('native issues.opened run is still in flight');
+  });
+
+  it('does not dispatch a comment while the native marker is fresh', () => {
+    const { calls, out } = runBridge(
+      { KV_SEED: { 'triage-native-818': { at: now() } } },
+      ['--comment'],
+      commentEvent('reporter', 'any update?')
+    );
+    expect(calls).not.toContain('DISPATCH');
+    expect(out).toContain('native issues.opened run is still in flight');
+  });
+
+  it('dispatches once the native marker is stale', () => {
+    const { calls } = runBridge(
+      {
+        KV_SEED: { 'triage-native-818': { at: now() - 1000 } },
+        GH_STUB_SEARCH: '2026-10-14T02:14:15Z 818',
+        GH_STUB_BODY: 'new issue',
+        CURL_STUB_RUNS: '{"runs":[]}',
+      },
+      ['--sweep']
+    );
+    expect(calls).toContain('DISPATCH');
+  });
+
+  it('clears the native marker when the triage comment arrives', () => {
+    const { kv, out } = runBridge(
+      { KV_SEED: { 'triage-native-818': { at: now() } } },
+      ['--comment'],
+      commentEvent('cipansor-bot', '<!-- sdlc:triase -->\n## Triase')
+    );
+    expect(kv['triage-native-818']).toBeUndefined();
+    expect(out).toContain('cleared the native marker');
+  });
+});
+

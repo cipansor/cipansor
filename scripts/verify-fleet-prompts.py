@@ -1,12 +1,15 @@
 #!/usr/bin/env python3
-"""Verify that the live fleet prompts contain the markers this repo deploys.
+"""Verify that the live fleet prompts match what this repo deploys.
 
 `DEPLOY=true` is manual, so a merged prompt fix can sit in the repo while the
 cloud keeps running the old prompt. That is exactly how the 2026-11-16 marker
 and target fix missed the 2026-11-30 triage run (#1191): the repo required the
 `<!-- sdlc:triase -->` marker and a deterministic target, the live prompt did
-not. This check reads the prompt back from the API and fails when a managed
-marker is missing, so the drift is visible before it produces a wrong run.
+not. The reverse drift is just as dangerous: a live prompt newer than the repo's
+`TAILS` is silently downgraded by the next `DEPLOY=true` (#1195 review). This
+check reads each managed prompt back and requires both the markers and the
+builder's byte-for-byte output, so either direction is visible before it
+produces a wrong run.
 
 Usage:
   OPENHANDS_API_KEY=... python3 scripts/verify-fleet-prompts.py
@@ -14,10 +17,12 @@ Usage:
 Exit status: 0 when every managed prompt is converged, 1 on drift or a missing
 automation, 2 when the API key is absent.
 """
+import importlib.util
 import json
 import os
 import sys
 import urllib.request
+from pathlib import Path
 
 API = "https://app.all-hands.dev/api/automation/v1"
 # The prompt markers that a converged SDLC 15 must carry. Each one is a fix that
@@ -46,10 +51,27 @@ def api(path):
         return json.load(response)
 
 
+def load_builder():
+    spec = importlib.util.spec_from_file_location(
+        "deploy_sdlc_agents", Path(__file__).with_name("deploy-sdlc-agents.py")
+    )
+    if spec is None or spec.loader is None:
+        raise RuntimeError("deploy-sdlc-agents.py is not importable")
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
 def main():
     if not os.environ.get("OPENHANDS_API_KEY"):
         print("OPENHANDS_API_KEY is not set", file=sys.stderr)
         return 2
+
+    try:
+        builder = load_builder()
+    except Exception as exc:  # a broken builder must fail the check, not pass it
+        print(f"could not load deploy-sdlc-agents.py: {exc}")
+        return 1
 
     listing = api("")
     automations = listing.get("automations") or []
@@ -67,6 +89,20 @@ def main():
         missing = [needle for needle in needles if needle not in prompt]
         if missing:
             print(f"DRIFT {name} ({listed['id']}): missing {missing}")
+            failed = True
+            continue
+        try:
+            expected = builder.new_prompt(name, prompt)
+        except Exception as exc:
+            print(f"DRIFT {name} ({listed['id']}): builder failed: {exc}")
+            failed = True
+            continue
+        if expected != prompt:
+            print(
+                f"DRIFT {name} ({listed['id']}): live prompt differs from "
+                "scripts/deploy-sdlc-agents.py output; the next DEPLOY=true would "
+                "overwrite the live prompt"
+            )
             failed = True
         else:
             print(f"OK {name} ({listed['id']})")
