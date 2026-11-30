@@ -183,6 +183,13 @@ UNLABELED_KEY="triage-unlabeled-"
 # side keys, because a label and a comment are different responses that must not
 # collapse each other.
 ACTIVITY_KEY="triage-activity-"
+# Why a `pending` checkpoint exists: `activity` (a sweep/comment/edit dispatch)
+# or `label` (the labeler's response). A deferred activity dispatch on an issue
+# that has since become `ready` is moot — `ready` ends the triage episode — and
+# re-dispatching it can only mis-target another issue (#1194 → #1191). A
+# deferred label dispatch is still recovered, so the two need separate keys; a
+# missing key is a pre-fix checkpoint and is treated as `label` (recover).
+PENDING_KIND_KEY="triage-pending-kind-"
 # The collapse key of the type-conflict path (`label-guard` declined a type
 # restore, #838 follow-up). A separate key from UNLABELED_KEY: a revocation can
 # dispatch `--relabel` (a missing priority) and a type change can follow within
@@ -223,6 +230,16 @@ dispatch() { # dispatch <number> <reason> <key>
     echo "::error::OPENHANDS_API_KEY is not set; the triage owner cannot be dispatched for #$n."
     return 1
   fi
+  # `POST /dispatch` has no request body (the live API spec confirms it), so the
+  # issue number in `body` below never reaches the run. Record the target in the
+  # KV store before dispatching: the triage owner reads `triage-target-<n>` and
+  # triages exactly that issue instead of guessing from GitHub state (#1191).
+  # The key is per-issue, so a later dispatch for the same issue overwrites it;
+  # the agent deletes it after a successful triage.
+  kv_put "triage-target-$n" "$(jq -nc --argjson issue "$n" \
+    --arg reason "$reason" --arg key "$key" \
+    '{issue: $issue, reason: $reason, key: $key, at: (now|floor)}')" \
+    || echo "::warning::could not record the dispatch target for #$n; the run may fall back to the SASARAN rule."
   body=$(jq -n --arg source triage-bridge --argjson issue "$n" \
     --arg reason "$reason" --arg key "$key" \
     '{source: $source, issue: $issue, reason: $reason, key: $key}')
@@ -243,11 +260,12 @@ dispatch() { # dispatch <number> <reason> <key>
       RUN_ID=$(printf '%s' "$resp" | jq -r '.id // empty' 2>/dev/null || true)
       if [ -z "$RUN_ID" ]; then
         echo "::error::Dispatch for #$n was accepted (HTTP $code) but named no run; treating it as failed so the checkpoint is not finalised blind."
+        kv_del "triage-target-$n"
         return 1
       fi
       echo "Dispatched the triage owner for #$n ($reason, HTTP $code, run $RUN_ID)."
       ;;
-    *) echo "::error::Dispatching the triage owner for #$n failed (HTTP $code)."; return 1 ;;
+    *) echo "::error::Dispatching the triage owner for #$n failed (HTTP $code)."; kv_del "triage-target-$n"; return 1 ;;
   esac
 }
 
@@ -511,6 +529,14 @@ read_sweep_marker() { # read_sweep_marker <number>
 # dropped: the sweep only needs the run ids and the `pending` markers).
 checkpoint_slot_values() { # checkpoint_slot_values <extra-json>
   printf '%s' "${1:-}" | jq -r '(. // {}) | to_entries[]? | .value' 2>/dev/null || true
+}
+
+# The reason a `pending` checkpoint exists (`activity` or `label`), or "" for a
+# pre-fix checkpoint. Read in a subshell by the caller so it does not clobber the
+# caller's `KV_JSON`.
+pending_kind() { # pending_kind <number>
+  kv_get "$PENDING_KIND_KEY$1" || return 0
+  printf '%s' "$KV_JSON" | jq -r '.kind // ""' 2>/dev/null || true
 }
 
 # Adopt a legacy marker comment into the KV store, once, then delete it. Reached
@@ -860,6 +886,7 @@ write_sweep_side_marker() { # write_sweep_side_marker <number> <signal> <kind> <
 # a stale checkpoint must not linger to mislead a later sweep.
 remove_sweep_marker() { # remove_sweep_marker <number>
   kv_del "$SWEEP_KEY$1"
+  kv_del "$PENDING_KIND_KEY$1"
 }
 
 # --- Retry markers, for a deferral that could not reach the sweep checkpoint --
@@ -1013,6 +1040,23 @@ on_label() { # on_label <event-json>
     exit 0
   fi
 
+  # One run per issue: a label change that lands while this issue already has a
+  # triage run in flight is almost always that run's own write (the triage owner
+  # sets priority/status as it works). Dispatching a second blind run wastes a
+  # sandbox and can mis-target another issue (#1169/#1168/#1192). The label is
+  # not lost: the in-flight run reads the issue, and the sweep catches any
+  # remaining signal.
+  read_sweep_marker "$number"
+  if [ -n "$MARK_RUN" ] && [ "$MARK_RUN" != "$PENDING_RUN" ]; then
+    st=$(run_status "$MARK_RUN")
+    case "$st" in
+      RUNNING | PENDING)
+        echo "#$number already has run $MARK_RUN in flight; not dispatching for label '$label'."
+        exit 0
+        ;;
+    esac
+  fi
+
   # The same type+priority state was already dispatched. Collapse only a burst:
   # once BURST_WINDOW has passed, a return to a state the issue held before is a
   # fresh response and dispatches again. The state and when it was recorded live
@@ -1100,6 +1144,7 @@ on_label() { # on_label <event-json>
       else
         if [ "$MARK_RUN" = "$PENDING_RUN" ]; then at="${MARK_AT:-0}"; else at=""; fi
         write_sweep_marker "$number" "$sig" "$PENDING_RUN" "$at"
+        kv_put "$PENDING_KIND_KEY$number" '{"kind":"label"}' || true
       fi
     fi
     exit 0
@@ -1109,6 +1154,7 @@ on_label() { # on_label <event-json>
     # the next sweep reads its outcome instead of trusting the 201 (#836).
     [ -n "$state" ] && { kv_put "$STATE_KEY$number" "$state" || true; }
     if [ -n "$sig" ]; then write_sweep_marker "$number" "$sig" "$RUN_ID"; fi
+    kv_del "$PENDING_KIND_KEY$number"
   else
     echo "::warning::#${number}'s label state stays unrecorded; a later label or the sweep retries."
     exit 1
@@ -1220,6 +1266,7 @@ on_activity() { # on_activity <kind> <event-json>
       else
         if [ "$MARK_RUN" = "$PENDING_RUN" ]; then at="${MARK_AT:-0}"; else at=""; fi
         write_sweep_marker "$number" "$sig" "$PENDING_RUN" "$at" "$mention"
+        kv_put "$PENDING_KIND_KEY$number" '{"kind":"activity"}' || true
       fi
     fi
     exit 0
@@ -1228,6 +1275,7 @@ on_activity() { # on_activity <kind> <event-json>
   if dispatch "$number" "$kind" "activity-$kind"; then
     kv_put "$ACTIVITY_KEY$number" "$(jq -nc --argjson at "$now" '{at: $at}')" || true
     [ -n "$sig" ] && write_sweep_marker "$number" "$sig" "$RUN_ID" "" "$mention"
+    kv_del "$PENDING_KIND_KEY$number"
   else
     echo "::warning::#${number}'s activity dispatch failed; the sweep retries it."
     exit 1
@@ -1474,6 +1522,24 @@ process_one() { # process_one <number> <inflight> [scope_ok]
 
   read_sweep_marker "$n"
   prev_sig="$SIGNAL"; prev_run="$MARK_RUN"; prev_extra="$MARK_EXTRA"; prev_form="$MARK_FORM"; prev_at="$MARK_AT"; prev_attempt="$MARK_ATTEMPT"
+  # A deferred `activity` dispatch on an issue that is already `ready` is moot:
+  # `ready` ends the triage episode, so re-dispatching a payload-less run can
+  # only mis-target another issue (#1194 → #1191). Finalise the checkpoint
+  # instead. A deferred *label* dispatch is still recovered (the labeler's
+  # response is not a triage episode), and a maintainer's `@cipansor-bot`
+  # mention is the one deliberate way back into a ready issue.
+  if [ "$scope_ok" = "1" ] && [ "$MARK_MENTION" != "1" ] \
+     && [ "$MARK_RUN" = "$PENDING_RUN" ] \
+     && [ "$(pending_kind "$n")" = "activity" ]; then
+    case " $state " in
+      *" ready "*)
+        echo "#$n is ready and its deferred activity dispatch is moot; finalising the checkpoint."
+        write_sweep_marker "$n" "$sig" ""
+        kv_del "$PENDING_KIND_KEY$n"
+        return 1
+        ;;
+    esac
+  fi
   # The attempt count to record once this pass dispatches. It starts at the
   # checkpoint's stored count (#877): a retry below raises it by one, and a
   # deferral that falls through to the capacity check carries it so a full pool
@@ -1567,6 +1633,7 @@ process_one() { # process_one <number> <inflight> [scope_ok]
           elif [ "$prev_attempt" -ge "$ATTEMPT_MAX" ]; then
             echo "::warning::#$n: run ${prev_run} completed but #$n shows no triage answer and the attempt cap (ATTEMPT_MAX=$ATTEMPT_MAX) is reached; leaving the checkpoint final. A human must look at this issue."
             finalise_main_slot "$n" "$sig"
+            kv_del "$PENDING_KIND_KEY$n"
           else
             attempt_next=$((prev_attempt + 1))
             echo "#$n: run ${prev_run} completed but #$n shows no triage answer; retrying (attempt ${attempt_next}/${ATTEMPT_MAX})."
@@ -1587,6 +1654,7 @@ process_one() { # process_one <number> <inflight> [scope_ok]
           if [ "$prev_attempt" -ge "$ATTEMPT_MAX" ]; then
             echo "::warning::#$n: run ${prev_run} did not complete (${st:-unreadable}) and the attempt cap (ATTEMPT_MAX=$ATTEMPT_MAX) is reached; leaving the checkpoint final. A human must look at this issue."
             finalise_main_slot "$n" "$sig"
+            kv_del "$PENDING_KIND_KEY$n"
           else
             attempt_next=$((prev_attempt + 1))
             echo "#$n: run ${prev_run} did not complete (${st:-unreadable}); retrying (attempt ${attempt_next}/${ATTEMPT_MAX})."
@@ -1603,6 +1671,7 @@ process_one() { # process_one <number> <inflight> [scope_ok]
     if [ "$slot_failed" = 0 ] && [ "$slot_pending" = 0 ]; then
       if [ "$slot_completed" = 1 ]; then
         write_sweep_marker "$n" "$sig" ""
+        kv_del "$PENDING_KIND_KEY$n"
       fi
       return 1
     fi
@@ -1620,6 +1689,7 @@ process_one() { # process_one <number> <inflight> [scope_ok]
   if [ "$inflight" -ge "$MAX_INFLIGHT" ]; then
     if [ "$prev_run" = "$PENDING_RUN" ]; then at="${prev_at:-0}"; else at=""; fi
     write_sweep_marker "$n" "$sig" "$PENDING_RUN" "$at" "" "$attempt_next"
+    kv_put "$PENDING_KIND_KEY$n" '{"kind":"activity"}' || true
     echo "#$n: deferred, ${inflight} triage run(s) already in flight (MAX_INFLIGHT=$MAX_INFLIGHT)."
     return 3
   fi
@@ -1633,6 +1703,7 @@ process_one() { # process_one <number> <inflight> [scope_ok]
   if dispatch "$n" sweep-activity "$sig"; then
     SWEEP_MARKER_PRESERVE_SLOTS=0
     write_sweep_marker "$n" "$sig" "$RUN_ID" "" "" "$attempt_next"
+    kv_del "$PENDING_KIND_KEY$n"
     return 0
   fi
   echo "::warning::dispatch failed for #$n; the checkpoint is unchanged, so the next sweep retries."

@@ -1650,6 +1650,47 @@ describe('issue-triage-bridge.sh --recover-ready', () => {
     expect(out).toContain('recovered on ready issues');
   });
 
+  it('finalises a deferred *activity* dispatch on a ready issue instead of re-dispatching', () => {
+    // #1194 → #1191: a `pending` checkpoint on a ready issue made the recovery
+    // pass dispatch a payload-less run, which then mis-targeted another issue.
+    // A pending activity dispatch is moot once the issue is `ready`; only a
+    // pending *label* dispatch is still recovered (next test).
+    const { calls, out, kv } = runBridge(
+      {
+        KV_SEED: {
+          'triage-sweep-818': { signal: signal('edited'), run: 'pending' },
+          'triage-pending-kind-818': { kind: 'activity' },
+        },
+        GH_STUB_STATE_LABELS: 'open bug ready priority:high',
+        GH_STUB_BODY: 'edited',
+      },
+      ['--recover-ready']
+    );
+    expect(calls).not.toContain('DISPATCH');
+    expect(out).toContain('deferred activity dispatch is moot');
+    expect(kv['triage-sweep-818']).toEqual({ signal: signal('edited'), run: '' });
+    expect(kv['triage-pending-kind-818']).toBeUndefined();
+  });
+
+  it('still recovers a deferred *label* dispatch on a ready issue', () => {
+    // A label response is not a triage episode: the labeler may have deferred
+    // while the pool was full, and `ready` does not answer it. Only `activity`
+    // deferrals are moot.
+    const { calls, kv } = runBridge(
+      {
+        KV_SEED: {
+          'triage-sweep-818': { signal: signal('edited'), run: 'pending' },
+          'triage-pending-kind-818': { kind: 'label' },
+        },
+        GH_STUB_STATE_LABELS: 'open bug ready priority:high',
+        GH_STUB_BODY: 'edited',
+      },
+      ['--recover-ready']
+    );
+    expect(calls).toContain('DISPATCH');
+    expect(kv['triage-sweep-818']).toEqual({ signal: signal('edited'), run: 'run-1' });
+  });
+
   it('recovers a pending checkpoint even when its issue is outside the search window', () => {
     // R475: the recovery must find a checkpoint by listing the store, not a
     // `ready`-issue search bounded by update time — else an old pending
@@ -2088,6 +2129,20 @@ describe('fleet contracts', () => {
     expect(flow).toContain('komentar');
     expect(flow).toMatch(/komentar dulu|Komentar dulu/);
     expect(flow).toContain('`ready`');
+  });
+
+  it('gives the triage owner a per-run target mailbox and an anti-loop label gate', () => {
+    // `POST /dispatch` has no request body, so the bridge records the target in
+    // KV (`triage-target-<n>`) and the triage owner reads it first (#1191). The
+    // agent also records its own label correction in `triage-gate-<n>` so its
+    // own `labeled` event does not wake a second run (#1193).
+    const script = read(join(REPO_ROOT, 'scripts', 'deploy-sdlc-agents.py'));
+    const start = script.indexOf('"SDLC 15"');
+    const end = script.indexOf('"SDLC 14"', start);
+    const prompt = script.slice(start, end);
+    expect(prompt).toContain('triage-target-');
+    expect(prompt).toContain('ANTI-LOOP LABEL');
+    expect(prompt).toContain('triage-gate-');
   });
 
   it('removes the estimate step from the single triage owner (SDLC 15)', () => {
@@ -3405,6 +3460,34 @@ describe('issue-triage-bridge.sh', () => {
     expect(kv['triage-sweep-818']).toMatchObject({ run: 'run-1' });
   });
 
+  it('records the dispatch target in KV, because POST /dispatch has no body', () => {
+    // The run cannot see the issue number in the dispatch body (the endpoint
+    // has no request body). The bridge writes `triage-target-<n>` before the
+    // dispatch so the agent can triage exactly that issue (#1191).
+    const { kv } = runBridge(
+      { GH_STUB_ISSUE_LABELS: 'bug+priority:high' },
+      ['--stdin'],
+      labeledEvent('cipansor-bot', 'bug')
+    );
+    expect(kv['triage-target-818']).toMatchObject({ issue: 818, reason: 'labeled' });
+  });
+
+  it('does not dispatch a label while this issue already has a run in flight', () => {
+    // The triage owner changes priority/status as it works; that label write is
+    // a bot's, so without this guard it wakes a second blind run (#1169/#1168).
+    const { calls, out } = runBridge(
+      {
+        GH_STUB_ISSUE_LABELS: 'bug+priority:high',
+        KV_SEED: { 'triage-sweep-818': { signal: 'sig', run: 'run-live' } },
+        CURL_STUB_RUNS: '{"runs":[{"id":"run-live","status":"RUNNING"}]}',
+      },
+      ['--stdin'],
+      labeledEvent('cipansor-bot', 'bug')
+    );
+    expect(calls).not.toContain('DISPATCH');
+    expect(out).toContain('already has run run-live in flight');
+  });
+
   it('dispatches when a bot applies a priority label', () => {
     const { calls } = runBridge(
       { GH_STUB_ISSUE_LABELS: 'bug+priority:high' },
@@ -4094,6 +4177,8 @@ describe('issue-triage-bridge.sh', () => {
       run: 'pending',
       extra: { conflict: 'c1' },
     });
+    // A label deferral is recoverable on a ready issue, so its kind is `label`.
+    expect(kv['triage-pending-kind-818']).toEqual({ kind: 'label' });
   });
 
   it('keeps a foreign `at` field when the side writer records a run', () => {
@@ -4879,6 +4964,8 @@ describe('issue-triage-bridge.sh', () => {
     });
     // The first-deferral time is stamped so the sweep can order it (K25, #872).
     expect(typeof (deferred.kv['triage-sweep-818'] as { at?: unknown }).at).toBe('number');
+    // An activity deferral is moot once the issue becomes ready (#1194 → #1191).
+    expect(deferred.kv['triage-pending-kind-818']).toEqual({ kind: 'activity' });
 
     const resumed = runBridge(
       {

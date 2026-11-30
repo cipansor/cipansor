@@ -58,6 +58,15 @@ jobs:
           fi
           python3 scripts/deploy-sdlc-agents.py
 
+      # `DEPLOY=true` is manual, so a merged prompt fix can sit in the repo
+      # while the cloud keeps running the old prompt (#1191). Read each managed
+      # prompt back and fail the run when a required marker is missing.
+      - name: Verify the live prompts are converged
+        env:
+          OPENHANDS_API_KEY: ${{ secrets.OPENHANDS_API_KEY }}
+        run: |
+          python3 scripts/verify-fleet-prompts.py
+
       - name: Summarise the archive
         env:
           EXTRACT: ${{ runner.temp }}/fleet-source
