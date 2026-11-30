@@ -297,6 +297,12 @@ case "$*" in
     else
       printf '%s\\n' "\${GH_STUB_READY_ISSUES:-818}"
     fi ;;
+  *"graphql"*)
+    if [ -n "\${GH_STUB_BODY_EDIT_JSON:-}" ]; then
+      printf '%s\\n' "\${GH_STUB_BODY_EDIT_JSON}"
+    else
+      printf '%s\\n' '{"data":{"repository":{"issue":{"createdAt":"2026-01-01T00:00:00Z","userContentEdits":{"nodes":[]}}}}}'
+    fi ;;
   *"[.state, (.labels[].name)]"*)
     [ "\${GH_STUB_READ_FAIL:-}" = state ] && exit 1
     printf '%s\\n' "\${GH_STUB_STATE_LABELS:-open bug priority:medium}" ;;
@@ -2172,6 +2178,18 @@ describe('fleet contracts', () => {
     expect(prompt).toContain('if_version');
     expect(prompt).toContain('ANTI-LOOP LABEL');
     expect(prompt).toContain('triage-gate-');
+  });
+
+  it('fails the verifier when the API prompt matches but the tarball prompt is stale', () => {
+    // The second copy is what the runner actually reads; an API-only check
+    // would call a half-updated automation converged (#1195 review).
+    const r = spawnSync(
+      'python3',
+      [join(REPO_ROOT, 'scripts', 'verify-fleet-prompts.py'), '--self-test'],
+      { encoding: 'utf8' }
+    );
+    expect(`${r.stdout}${r.stderr}`).toContain('OK self-test');
+    expect(r.status).toBe(0);
   });
 
   it('removes the estimate step from the single triage owner (SDLC 15)', () => {
@@ -5595,6 +5613,195 @@ describe('issue-triage-bridge.sh', () => {
       ['--recover-ready']
     );
     expect(calls).toContain('DISPATCH');
+  });
+
+  it('keeps a deferred maintainer mention on a ready issue through the regular sweep', () => {
+    // The scheduled flow runs the regular sweep before recovery. The sweep must
+    // not finalise a mention it cannot dispatch; recovery is the pass that can.
+    const seed = {
+      'triage-sweep-818': {
+        signal: signal('edited'),
+        run: 'pending',
+        mention: true,
+        extra: { pending: 'activity' },
+      },
+    };
+    const swept = runBridge(
+      { KV_SEED: seed, GH_STUB_STATE_LABELS: 'open bug ready', GH_STUB_BODY: 'edited' },
+      ['--sweep']
+    );
+    expect(swept.calls).not.toContain('DISPATCH');
+    expect(swept.kv['triage-sweep-818']).toMatchObject({
+      run: 'pending',
+      mention: true,
+      extra: { pending: 'activity' },
+    });
+
+    const recovered = runBridge(
+      {
+        KV_SEED: swept.kv,
+        GH_STUB_STATE_LABELS: 'open bug ready',
+        GH_STUB_BODY: 'edited',
+        CURL_STUB_RUNS: '{"runs":[]}',
+      },
+      ['--recover-ready']
+    );
+    expect(recovered.calls).toContain('DISPATCH');
+  });
+
+  it('keeps a deferred maintainer mention on an in-progress issue through the regular sweep', () => {
+    const seed = {
+      'triage-sweep-818': {
+        signal: signal('edited'),
+        run: 'pending',
+        mention: true,
+        extra: { pending: 'activity' },
+      },
+    };
+    const swept = runBridge(
+      { KV_SEED: seed, GH_STUB_STATE_LABELS: 'open bug in-progress', GH_STUB_BODY: 'edited' },
+      ['--sweep']
+    );
+    expect(swept.calls).not.toContain('DISPATCH');
+    expect(swept.kv['triage-sweep-818']).toMatchObject({ run: 'pending', mention: true });
+
+    const recovered = runBridge(
+      {
+        KV_SEED: swept.kv,
+        GH_STUB_STATE_LABELS: 'open bug in-progress',
+        GH_STUB_BODY: 'edited',
+        CURL_STUB_RUNS: '{"runs":[]}',
+      },
+      ['--recover-ready']
+    );
+    expect(recovered.calls).toContain('DISPATCH');
+  });
+
+  it('waits for the run in flight when a comment changes the signal, then consumes the retry', () => {
+    // Dispatching the new signal while the old run is in flight starts a second
+    // run; the retry marker then starts a third after the second answers (#1195
+    // review).
+    const base = {
+      KV_SEED: {
+        'triage-sweep-818': {
+          signal: signal('before'),
+          run: 'r1',
+          run_at: 1796000000,
+        },
+        'triage-retry-818': { signal: signal('after'), at: 1796000001, kind: 'activity' },
+      },
+      GH_STUB_SEARCH: '2026-10-14T02:14:15Z 818',
+      GH_STUB_STATE_LABELS: 'open bug question',
+      GH_STUB_BODY: 'after',
+      GH_STUB_TRIAGE_ANSWER: '0',
+    };
+
+    const waiting = runBridge(
+      { ...base, CURL_STUB_RUNS: '{"runs":[{"id":"r1","status":"RUNNING"}]}' },
+      ['--sweep']
+    );
+    expect(waiting.calls).not.toContain('DISPATCH');
+    expect(waiting.kv['triage-retry-818']).toBeDefined();
+
+    const dispatched = runBridge(
+      { ...base, CURL_STUB_RUNS: '{"runs":[{"id":"r1","status":"COMPLETED"}]}' },
+      ['--sweep']
+    );
+    expect(dispatched.calls).toContain('DISPATCH');
+    expect(dispatched.kv['triage-retry-818']).toBeUndefined();
+    expect(dispatched.kv['triage-sweep-818']).toMatchObject({
+      signal: signal('after'),
+      run: 'run-1',
+    });
+
+    const answered = runBridge(
+      {
+        KV_SEED: dispatched.kv,
+        GH_STUB_SEARCH: '2026-10-14T02:14:15Z 818',
+        GH_STUB_STATE_LABELS: 'open bug question',
+        GH_STUB_BODY: 'after',
+        CURL_STUB_RUNS: '{"runs":[{"id":"run-1","status":"COMPLETED"}]}',
+      },
+      ['--sweep']
+    );
+    expect(answered.calls).not.toContain('DISPATCH');
+    expect(answered.kv['triage-sweep-818']).toEqual({ signal: signal('after'), run: '' });
+  });
+
+  it('dates a body answer by its edit, not the issue updated_at', () => {
+    const body = '<!-- sdlc:triase -->\n\n## Triase\nok';
+    const old = JSON.stringify({
+      data: {
+        repository: {
+          issue: {
+            createdAt: '2026-01-01T00:00:00Z',
+            userContentEdits: { nodes: [{ editedAt: '2026-01-01T00:00:00Z' }] },
+          },
+        },
+      },
+    });
+    const fresh = JSON.stringify({
+      data: {
+        repository: {
+          issue: {
+            createdAt: '2026-01-01T00:00:00Z',
+            userContentEdits: { nodes: [{ editedAt: '2026-12-01T00:00:00Z' }] },
+          },
+        },
+      },
+    });
+    const base = {
+      KV_SEED: {
+        'triage-sweep-818': { signal: signal(body), run: 'r1', run_at: 1790000000 },
+      },
+      GH_STUB_STATE_LABELS: 'open bug ready',
+      GH_STUB_BODY: body,
+      GH_STUB_TRIAGE_ANSWER: '0',
+      CURL_STUB_RUNS: '{"runs":[{"id":"r1","status":"COMPLETED"}]}',
+    };
+
+    const stale = runBridge({ ...base, GH_STUB_BODY_EDIT_JSON: old }, ['--recover-ready']);
+    expect(stale.calls).toContain('DISPATCH');
+
+    const covered = runBridge({ ...base, GH_STUB_BODY_EDIT_JSON: fresh }, ['--recover-ready']);
+    expect(covered.calls).not.toContain('DISPATCH');
+    expect(covered.kv['triage-sweep-818']).toEqual({ signal: signal(body), run: '' });
+  });
+
+  it('queues a label when a side relabel run is still in flight', () => {
+    // The main slot can be empty while `--relabel`/`--type-conflict` is running;
+    // that run writes labels too, so a label event must not start a second one.
+    const { calls, kv } = runBridge(
+      {
+        GH_STUB_ISSUE_LABELS: 'enhancement+priority:high',
+        GH_STUB_STATE_LABELS: 'open bug priority:medium',
+        CURL_STUB_RUNS: '{"runs":[{"id":"relabel-run","status":"RUNNING"}]}',
+        KV_SEED: {
+          'triage-sweep-818': { signal: signal(''), run: '', extra: { relabel: 'relabel-run' } },
+        },
+      },
+      ['--stdin'],
+      labeledEvent('cipansor-bot', 'priority:high')
+    );
+    expect(calls).not.toContain('DISPATCH');
+    expect(kv['triage-retry-818']).toMatchObject({ kind: 'label' });
+  });
+
+  it('records a finished checkpoint when the triage body edit arrives', () => {
+    const body = '<!-- sdlc:triase -->\n\n## Triase\nok';
+    const event = JSON.stringify({
+      action: 'edited',
+      sender: { login: 'cipansor-bot' },
+      issue: { number: 818, body },
+      changes: { body: { from: 'old' } },
+    });
+    const { calls, kv } = runBridge(
+      { GH_STUB_BODY: body, GH_STUB_RAW_COMMENTS_JSON: '[]' },
+      ['--edited'],
+      event
+    );
+    expect(calls).not.toContain('DISPATCH');
+    expect(kv['triage-sweep-818']).toEqual({ signal: signal(body), run: '' });
   });
 
   // ---- #1031 review: legacy-marker migration edge cases --------------------

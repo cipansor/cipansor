@@ -66,18 +66,19 @@ def load_builder():
     return module
 
 
-def main():
-    if not os.environ.get("OPENHANDS_API_KEY"):
+def main(api_func=api, builder=None, require_key=True):
+    if require_key and not os.environ.get("OPENHANDS_API_KEY"):
         print("OPENHANDS_API_KEY is not set", file=sys.stderr)
         return 2
 
-    try:
-        builder = load_builder()
-    except Exception as exc:  # a broken builder must fail the check, not pass it
-        print(f"could not load deploy-sdlc-agents.py: {exc}")
-        return 1
+    if builder is None:
+        try:
+            builder = load_builder()
+        except Exception as exc:  # a broken builder must fail the check, not pass it
+            print(f"could not load deploy-sdlc-agents.py: {exc}")
+            return 1
 
-    listing = api("")
+    listing = api_func("")
     automations = listing.get("automations") or []
     by_name = {a.get("name"): a for a in automations if isinstance(a, dict)}
 
@@ -88,7 +89,7 @@ def main():
             print(f"MISSING automation: {name}")
             failed = True
             continue
-        live = api(f"/{listed['id']}")
+        live = api_func(f"/{listed['id']}")
         prompt = live.get("prompt") or ""
         missing = [needle for needle in needles if needle not in prompt]
         if missing:
@@ -131,5 +132,48 @@ def main():
     return 1 if failed else 0
 
 
+class _SelfTestBuilder:
+    def __init__(self, prompt, tarball):
+        self.prompt = prompt
+        self.tarball = tarball
+
+    def new_prompt(self, name, live):
+        return live
+
+    def tarball_members(self, aid):
+        return {"prompt.txt": self.tarball.encode()}
+
+
+def self_test():
+    """Prove `main` rejects a stale tarball even when the API prompt matches."""
+    prompt = (
+        "SASARAN (WAJIB saat payload kosong)\n"
+        "Sertakan penanda tetap `<!-- sdlc:triase -->`\n"
+        "triage-target- claimed_by claimed_at if_version run_at\n"
+        "ANTI-LOOP LABEL triage-gate-\n"
+    )
+    listing = {"automations": [{"id": "self-test", "name": "SDLC 15 · Triase issue"}]}
+
+    def fake_api(path):
+        if path == "":
+            return listing
+        return {"id": "self-test", "prompt": prompt}
+
+    stale = main(api_func=fake_api, builder=_SelfTestBuilder(prompt, "stale"), require_key=False)
+    if stale != 1:
+        print("SELF-TEST FAIL: stale tarball was accepted", file=sys.stderr)
+        return 1
+    matching = main(
+        api_func=fake_api, builder=_SelfTestBuilder(prompt, prompt), require_key=False
+    )
+    if matching != 0:
+        print("SELF-TEST FAIL: matching tarball was rejected", file=sys.stderr)
+        return 1
+    print("OK self-test")
+    return 0
+
+
 if __name__ == "__main__":
+    if "--self-test" in sys.argv:
+        sys.exit(self_test())
     sys.exit(main())

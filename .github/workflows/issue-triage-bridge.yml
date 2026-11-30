@@ -128,7 +128,7 @@ jobs:
           OPENHANDS_API_KEY: ${{ secrets.OPENHANDS_API_KEY }}
         run: sh .github/scripts/issue-triage-bridge.sh --comment < "$GITHUB_EVENT_PATH"
       - name: Dispatch the triage owner for the edited issue
-        if: github.event_name == 'issues'
+        if: github.event_name == 'issues' && github.event.action == 'edited'
         env:
           GH_TOKEN: ${{ secrets.CIPANSOR_BOT_TOKEN || github.token }}
           REPO: ${{ github.repository }}
