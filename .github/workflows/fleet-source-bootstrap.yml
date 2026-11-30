@@ -47,7 +47,20 @@ jobs:
         with:
           persist-credentials: false
 
+      - name: Check the API key
+        id: api_key
+        env:
+          OPENHANDS_API_KEY: ${{ secrets.OPENHANDS_API_KEY }}
+        run: |
+          if [ -z "$OPENHANDS_API_KEY" ]; then
+            echo "::warning::OPENHANDS_API_KEY is not set; skipping extraction and live prompt verification."
+            echo "present=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "present=true" >> "$GITHUB_OUTPUT"
+          fi
+
       - name: Extract the source of every automation
+        if: steps.api_key.outputs.present == 'true'
         env:
           OPENHANDS_API_KEY: ${{ secrets.OPENHANDS_API_KEY }}
           EXTRACT: ${{ runner.temp }}/fleet-source
@@ -62,6 +75,7 @@ jobs:
       # while the cloud keeps running the old prompt (#1191). Read each managed
       # prompt back and fail the run when a required marker is missing.
       - name: Verify the live prompts are converged
+        if: steps.api_key.outputs.present == 'true'
         env:
           OPENHANDS_API_KEY: ${{ secrets.OPENHANDS_API_KEY }}
         run: |
@@ -72,6 +86,7 @@ jobs:
           python3 scripts/verify-fleet-prompts.py
 
       - name: Summarise the archive
+        if: steps.api_key.outputs.present == 'true'
         env:
           EXTRACT: ${{ runner.temp }}/fleet-source
         run: |
@@ -98,6 +113,7 @@ jobs:
       # anything leaves this job — in a dry run too, so the first run already
       # says so. Only file names are printed, never the matching line (#933 Q1).
       - name: Refuse an archive that carries a secret
+        if: steps.api_key.outputs.present == 'true'
         env:
           EXTRACT: ${{ runner.temp }}/fleet-source
         run: |
@@ -110,7 +126,7 @@ jobs:
           echo "No secret pattern in the archive."
 
       - name: Push the archive to cipansor/cipansor-bot
-        if: ${{ inputs.dry_run == false }}
+        if: steps.api_key.outputs.present == 'true' && inputs.dry_run == false
         env:
           # A token that can write to cipansor/cipansor-bot. The Actions
           # `GITHUB_TOKEN` is scoped to this repository and cannot push there;
