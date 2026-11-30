@@ -5488,6 +5488,27 @@ describe('issue-triage-bridge.sh', () => {
     expect(kv['triage-sweep-818']).toBeUndefined();
   });
 
+  it('finalises a deferred activity on an in-progress issue in recovery', () => {
+    // The review's finding: `--recover-ready` must not leave the pending
+    // activity checkpoint on an `in-progress` issue, nor dispatch it.
+    const { calls, kv } = runBridge(
+      {
+        KV_SEED: {
+          'triage-sweep-818': {
+            signal: signal('edited'),
+            run: 'pending',
+            extra: { pending: 'activity' },
+          },
+        },
+        GH_STUB_STATE_LABELS: 'open bug in-progress',
+        GH_STUB_BODY: 'edited',
+      },
+      ['--recover-ready']
+    );
+    expect(calls).not.toContain('DISPATCH');
+    expect(kv['triage-sweep-818']?.run ?? '').toBe('');
+  });
+
   it('queues a label change that lands while the issue has a run in flight', () => {
     // Another bot's label write during a run is not discarded: it is separate
     // work, folded in after the run finishes (#1195 review).
