@@ -651,8 +651,9 @@ run_status() { # run_status <run-id>
 #
 # The issue's `updated_at` moves on any label write, so it cannot date a body
 # answer. The latest `userContentEdits` node is the body's own write time; a body
-# that was never edited falls back to the issue's `createdAt`.
-body_answered_at() { # body_answered_at <number> [actor]; latest edit, or that actor's latest, 0 if unreadable
+# that was never edited falls back to the issue's `createdAt`. With `--non-fleet`
+# it returns the latest human edit, ignoring the fleet and App edits (basmalah).
+body_answered_at() { # body_answered_at <number> [actor|--non-fleet]; 0 if unreadable
   owner=$(printf '%s' "$REPO" | cut -d/ -f1)
   name=$(printf '%s' "$REPO" | cut -d/ -f2)
   actor="${2:-}"
@@ -662,7 +663,12 @@ body_answered_at() { # body_answered_at <number> [actor]; latest edit, or that a
   at=$(printf '%s' "$out" \
     | jq -r --arg actor "$actor" '
         .data.repository.issue as $issue
-        | if $actor != "" then
+        | if $actor == "--non-fleet" then
+            ([$issue.userContentEdits.nodes[]?
+              | select((((.editor.login // "") | test("\\[bot\\]$"))
+                        or (.editor.login // "") == "cipansor-bot") | not)
+              | .editedAt] | last // empty)
+          elif $actor != "" then
             ([$issue.userContentEdits.nodes[]? | select((.editor.login // "") == $actor) | .editedAt] | last // empty)
           else
             ($issue.userContentEdits.nodes[-1].editedAt // $issue.createdAt // empty)
@@ -753,15 +759,23 @@ event_activity_at() { # event_activity_at <event-json> <comment|edited>
   else
     # The payload's `issue.updated_at` is the time of this event; a later body
     # edit before the runner starts changes the body the signal hashes. Use the
-    # latest `userContentEdits` time (the body's own write), falling back to the
-    # payload only when that history is unreadable (#1195 review).
-    body_at=$(body_answered_at "$number" "$sender" 2>/dev/null) || body_at=0
+    # latest non-fleet edit so a maintainer's edit after a reporter's is not
+    # dated from the reporter, and never let the payload time precede it.
+    # Fall back to the payload only when the history is unreadable (#1195 review).
+    body_at=$(body_answered_at "$number" --non-fleet 2>/dev/null) || body_at=0
     case "$body_at" in '' | *[!0-9]*) body_at=0 ;; esac
+    event_iso=$(printf '%s' "$ev" | jq -r '(.issue.updated_at // "")' 2>/dev/null) || event_iso=""
+    event_at=0
+    if [ -n "$event_iso" ]; then
+      event_at=$(date -d "$event_iso" +%s 2>/dev/null) || event_at=0
+      case "$event_at" in '' | *[!0-9]*) event_at=0 ;; esac
+    fi
     if [ "$body_at" -gt 0 ]; then
+      [ "$event_at" -gt "$body_at" ] && body_at=$event_at
       printf '%s' "$body_at"
       return 0
     fi
-    iso=$(printf '%s' "$ev" | jq -r '(.issue.updated_at // "")' 2>/dev/null) || iso=""
+    iso="$event_iso"
   fi
   if [ -n "$iso" ]; then
     at=$(date -d "$iso" +%s 2>/dev/null) || at=""

@@ -2002,6 +2002,17 @@ describe('fleet contracts', () => {
     }
   });
 
+  it('publishes the fleet archive only with the API key and a non-dry run', () => {
+    const wf = read(join(WORKFLOWS, 'fleet-source-bootstrap.yml'));
+    expect(wf).toContain('id: api_key');
+    expect(wf).toContain('echo "present=false" >> "$GITHUB_OUTPUT"');
+    expect(wf).toContain('echo "present=true" >> "$GITHUB_OUTPUT"');
+    const push = wf.slice(wf.indexOf('Push the archive'));
+    expect(push).toContain(
+      "if: steps.api_key.outputs.present == 'true' && inputs.dry_run == false"
+    );
+  });
+
   it('wires the label guard, acknowledgement and basmalah into workflows', () => {
     expect(read(join(WORKFLOWS, 'label-guard.yml'))).toContain('label-guard.sh');
     expect(read(join(WORKFLOWS, 'acknowledge.yml'))).toContain('acknowledge.sh');
@@ -6352,6 +6363,78 @@ describe('issue-triage-bridge.sh', () => {
     );
     expect(second.status).toBe(0);
     expect(second.calls).not.toContain('DISPATCH');
+    expect(second.kv['triage-retry-818']).toBeUndefined();
+  });
+
+  it('uses the latest non-fleet edit when a maintainer edits after a reporter', () => {
+    // Reporter edit 10:00:05, bot reply 10:00:20, maintainer edit 10:00:25,
+    // basmalah bot edit 10:00:30. The queued hash is the maintainer version, so
+    // the reply must not be accepted as its answer.
+    const event = JSON.stringify({
+      action: 'edited',
+      sender: { login: 'reporter' },
+      issue: { number: 818, body: 'body', updated_at: '2026-11-30T10:00:05Z' },
+      changes: { body: { from: 'old' } },
+    });
+    const bodyEdit = JSON.stringify({
+      data: {
+        repository: {
+          issue: {
+            createdAt: '2026-11-30T10:00:00Z',
+            userContentEdits: {
+              nodes: [
+                { editedAt: '2026-11-30T10:00:05Z', editor: { login: 'reporter' } },
+                { editedAt: '2026-11-30T10:00:25Z', editor: { login: 'maintainer' } },
+                { editedAt: '2026-11-30T10:00:30Z', editor: { login: 'cipansor-bot' } },
+              ],
+            },
+          },
+        },
+      },
+    });
+    const reply = JSON.stringify([
+      {
+        id: 78,
+        user: { login: 'cipansor-bot' },
+        body: '<!-- sdlc:triase -->',
+        created_at: '2026-11-30T10:00:20Z',
+        updated_at: '2026-11-30T10:00:20Z',
+      },
+    ]);
+    const first = runBridge(
+      {
+        KV_SEED: {
+          'triage-sweep-818': {
+            signal: signal('before'),
+            run: 'r1',
+            run_at: 1796032800,
+          },
+        },
+        GH_STUB_BODY: 'body',
+        GH_STUB_BODY_EDIT_JSON: bodyEdit,
+        GH_STUB_RAW_COMMENTS_JSON: reply,
+        CURL_STUB_RUNS: '{"runs":[{"id":"r1","status":"RUNNING"}]}',
+      },
+      ['--edited'],
+      event
+    );
+    expect(first.status).toBe(0);
+    expect(first.kv['triage-retry-818']).toMatchObject({ activity_at: 1796032825 });
+
+    const second = runBridge(
+      {
+        KV_SEED: first.kv,
+        GH_STUB_BODY: 'body',
+        GH_STUB_BODY_EDIT_JSON: bodyEdit,
+        GH_STUB_RAW_COMMENTS_JSON: reply,
+        GH_STUB_SEARCH: '2026-11-30T10:00:05Z 818',
+        GH_STUB_STATE_LABELS: 'open bug question',
+        CURL_STUB_RUNS: '{"runs":[{"id":"r1","status":"COMPLETED"}]}',
+      },
+      ['--sweep']
+    );
+    expect(second.status).toBe(0);
+    expect(second.calls).toContain('DISPATCH');
     expect(second.kv['triage-retry-818']).toBeUndefined();
   });
 
