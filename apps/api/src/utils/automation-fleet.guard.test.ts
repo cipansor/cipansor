@@ -246,6 +246,7 @@ case "$url" in
     printf '%s' "$runs_json" | jq -c --argjson o "$off" --argjson l "$lim" '{runs: (.runs[$o:($o+$l)])}'
     exit 0 ;;
 esac
+[ -n "\${CURL_STUB_DISPATCH_FAIL:-}" ] && code=503
 log "DISPATCH $url"
 [ -n "$out" ] && printf '{"status":"accepted","id":"%s"}' "\${CURL_STUB_RUN_ID-run-1}" > "$out"
 printf '%s' "$code"
@@ -295,6 +296,12 @@ case "$*" in
       i=1; while [ "$i" -le 100 ]; do printf '%s\\n' "$i"; i=$((i+1)); done
     else
       printf '%s\\n' "\${GH_STUB_READY_ISSUES:-818}"
+    fi ;;
+  *"graphql"*)
+    if [ -n "\${GH_STUB_BODY_EDIT_JSON:-}" ]; then
+      printf '%s\\n' "\${GH_STUB_BODY_EDIT_JSON}"
+    else
+      printf '%s\\n' '{"data":{"repository":{"issue":{"createdAt":"2026-01-01T00:00:00Z","userContentEdits":{"nodes":[]}}}}}'
     fi ;;
   *"[.state, (.labels[].name)]"*)
     [ "\${GH_STUB_READ_FAIL:-}" = state ] && exit 1
@@ -350,7 +357,9 @@ case "$*" in
   *"/comments"*"-X POST"*) post "$@" ;;
   *"/comments"*)
     [ "\${GH_STUB_READ_FAIL:-}" = comments ] && exit 1
-    if [ -n "\${GH_STUB_NONFLEET:-}" ]; then
+    if [ -n "\${GH_STUB_RAW_COMMENTS_JSON:-}" ]; then
+      printf '%s\\n' "\${GH_STUB_RAW_COMMENTS_JSON}"
+    elif [ -n "\${GH_STUB_NONFLEET:-}" ]; then
       printf '[{"user":{"login":"%s"},"updated_at":"%s","body":%s}]\\n' \\
         "\${GH_STUB_NONFLEET_LOGIN:-reporter}" "\${GH_STUB_NONFLEET_AT:-2026-01-01T00:00:00Z}" \\
         "$(printf '%s' "$GH_STUB_NONFLEET" | jq -c -Rs .)"
@@ -1639,15 +1648,75 @@ describe('issue-triage-bridge.sh --recover-ready', () => {
     // The recovery pass acts on it.
     const { calls, out, kv } = runBridge(
       {
-        KV_SEED: { 'triage-sweep-818': { signal: signal('edited'), run: 'pending' } },
+        KV_SEED: {
+          'triage-sweep-818': {
+            signal: signal('edited'),
+            run: 'pending',
+            extra: { pending: 'label' },
+          },
+        },
         GH_STUB_STATE_LABELS: 'open bug ready priority:high',
         GH_STUB_BODY: 'edited',
       },
       ['--recover-ready']
     );
     expect(calls).toContain('DISPATCH');
-    expect(kv['triage-sweep-818']).toEqual({ signal: signal('edited'), run: 'run-1' });
+    expect(kv['triage-sweep-818']).toEqual({
+      signal: signal('edited'),
+      run: 'run-1',
+      run_at: expect.any(Number),
+    });
     expect(out).toContain('recovered on ready issues');
+  });
+
+  it('finalises a deferred *activity* dispatch on a ready issue instead of re-dispatching', () => {
+    // #1194 → #1191: a `pending` checkpoint on a ready issue made the recovery
+    // pass dispatch a payload-less run, which then mis-targeted another issue.
+    // A pending activity dispatch is moot once the issue is `ready`; only a
+    // pending *label* dispatch is still recovered (next test).
+    const { calls, out, kv } = runBridge(
+      {
+        KV_SEED: {
+          'triage-sweep-818': {
+            signal: signal('edited'),
+            run: 'pending',
+            extra: { pending: 'activity' },
+          },
+        },
+        GH_STUB_STATE_LABELS: 'open bug ready priority:high',
+        GH_STUB_BODY: 'edited',
+      },
+      ['--recover-ready']
+    );
+    expect(calls).not.toContain('DISPATCH');
+    expect(out).toContain('deferred activity dispatch is moot');
+    expect(kv['triage-sweep-818']).toEqual({ signal: signal('edited'), run: '' });
+  });
+
+  it('still recovers a deferred *label* dispatch on a ready issue', () => {
+    // A label response is not a triage episode: the labeler may have deferred
+    // while the pool was full, and `ready` does not answer it. Only `activity`
+    // deferrals are moot.
+    const { calls, kv } = runBridge(
+      {
+        KV_SEED: {
+          'triage-sweep-818': {
+            signal: signal('edited'),
+            run: 'pending',
+            extra: { pending: 'label' },
+          },
+        },
+        GH_STUB_STATE_LABELS: 'open bug ready priority:high',
+        GH_STUB_BODY: 'edited',
+      },
+      ['--recover-ready']
+    );
+    expect(calls).toContain('DISPATCH');
+    expect(kv['triage-sweep-818']).toEqual({
+      signal: signal('edited'),
+      run: 'run-1',
+      run_at: expect.any(Number),
+    });
   });
 
   it('recovers a pending checkpoint even when its issue is outside the search window', () => {
@@ -1685,6 +1754,7 @@ describe('issue-triage-bridge.sh --recover-ready', () => {
     expect(kv['triage-sweep-818']).toEqual({
       signal: signal('edited'),
       run: 'run-1',
+      run_at: expect.any(Number),
       attempt: 1,
     });
   });
@@ -1735,18 +1805,21 @@ describe('issue-triage-bridge.sh --recover-ready', () => {
   it('fails the recovery step when a dispatch is rejected, so it is visible', () => {
     // R481: a rejected dispatch must not leave the workflow green; the exit
     // status (not only the message) proves it.
-    const { calls, out, status } = runBridge(
+    const { calls, out, status, kv } = runBridge(
       {
         KV_SEED: { 'triage-sweep-818': { signal: signal('edited'), run: 'pending' } },
         GH_STUB_STATE_LABELS: 'open bug ready',
         GH_STUB_BODY: 'edited',
-        CURL_STUB_CODE: '503',
+        CURL_STUB_DISPATCH_FAIL: '1',
       },
       ['--recover-ready']
     );
     expect(calls).toContain('DISPATCH');
     expect(out).toContain('recovery dispatch(es) failed');
     expect(status).not.toBe(0);
+    // The target written before the POST is removed when the POST is rejected,
+    // so a later run does not read a stale target.
+    expect(kv['triage-target-818']).toBeUndefined();
   });
 
   it('leaves a ready issue with no checkpoint untouched in the recovery pass', () => {
@@ -1929,6 +2002,36 @@ describe('fleet contracts', () => {
     }
   });
 
+  it('publishes the fleet archive only with the API key and a non-dry run', () => {
+    const wf = read(join(WORKFLOWS, 'fleet-source-bootstrap.yml'));
+    expect(wf).toContain('id: api_key');
+    expect(wf).toContain('echo "present=false" >> "$GITHUB_OUTPUT"');
+    expect(wf).toContain('echo "present=true" >> "$GITHUB_OUTPUT"');
+    const stepStart = wf.indexOf('      - name: Push the archive');
+    expect(stepStart).toBeGreaterThan(-1);
+    const nextStep = wf.indexOf('\n      - name:', stepStart + 1);
+    const push = wf.slice(stepStart, nextStep === -1 ? undefined : nextStep);
+    const condition = push.match(/^\s*if:\s*(.+)$/m)?.[1].trim();
+    expect(condition).toBe("steps.api_key.outputs.present == 'true' && inputs.dry_run == false");
+    if (!condition) return;
+    const gate = new Function(
+      'present',
+      'dryRun',
+      `return ${condition
+        .replace('steps.api_key.outputs.present', 'present')
+        .replace('inputs.dry_run', 'dryRun')};`
+    );
+    const table: Array<[string, boolean, boolean]> = [
+      ['true', false, true],
+      ['true', true, false],
+      ['false', false, false],
+      ['false', true, false],
+    ];
+    for (const [present, dryRun, expected] of table) {
+      expect(gate(present, dryRun)).toBe(expected);
+    }
+  });
+
   it('wires the label guard, acknowledgement and basmalah into workflows', () => {
     expect(read(join(WORKFLOWS, 'label-guard.yml'))).toContain('label-guard.sh');
     expect(read(join(WORKFLOWS, 'acknowledge.yml'))).toContain('acknowledge.sh');
@@ -2088,6 +2191,35 @@ describe('fleet contracts', () => {
     expect(flow).toContain('komentar');
     expect(flow).toMatch(/komentar dulu|Komentar dulu/);
     expect(flow).toContain('`ready`');
+  });
+
+  it('gives the triage owner a per-run target mailbox and an anti-loop label gate', () => {
+    // `POST /dispatch` has no request body, so the bridge records the target in
+    // KV (`triage-target-<n>`) and the triage owner reads it first (#1191). The
+    // agent also records its own label correction in `triage-gate-<n>` so its
+    // own `labeled` event does not wake a second run (#1193).
+    const script = read(join(REPO_ROOT, 'scripts', 'deploy-sdlc-agents.py'));
+    const start = script.indexOf('"SDLC 15"');
+    const end = script.indexOf('"SDLC 14"', start);
+    const prompt = script.slice(start, end);
+    expect(prompt).toContain('triage-target-');
+    expect(prompt).toContain('claimed_by');
+    expect(prompt).toContain('claimed_at');
+    expect(prompt).toContain('if_version');
+    expect(prompt).toContain('ANTI-LOOP LABEL');
+    expect(prompt).toContain('triage-gate-');
+  });
+
+  it('fails the verifier when the API prompt matches but the tarball prompt is stale', () => {
+    // The second copy is what the runner actually reads; an API-only check
+    // would call a half-updated automation converged (#1195 review).
+    const r = spawnSync(
+      'python3',
+      [join(REPO_ROOT, 'scripts', 'verify-fleet-prompts.py'), '--self-test'],
+      { encoding: 'utf8' }
+    );
+    expect(`${r.stdout}${r.stderr}`).toContain('OK self-test');
+    expect(r.status).toBe(0);
   });
 
   it('removes the estimate step from the single triage owner (SDLC 15)', () => {
@@ -3405,6 +3537,34 @@ describe('issue-triage-bridge.sh', () => {
     expect(kv['triage-sweep-818']).toMatchObject({ run: 'run-1' });
   });
 
+  it('records the dispatch target in KV, because POST /dispatch has no body', () => {
+    // The run cannot see the issue number in the dispatch body (the endpoint
+    // has no request body). The bridge writes `triage-target-<n>` before the
+    // dispatch so the agent can triage exactly that issue (#1191).
+    const { kv } = runBridge(
+      { GH_STUB_ISSUE_LABELS: 'bug+priority:high' },
+      ['--stdin'],
+      labeledEvent('cipansor-bot', 'bug')
+    );
+    expect(kv['triage-target-818']).toMatchObject({ issue: 818, reason: 'labeled' });
+  });
+
+  it('does not dispatch a label while this issue already has a run in flight', () => {
+    // The triage owner changes priority/status as it works; that label write is
+    // a bot's, so without this guard it wakes a second blind run (#1169/#1168).
+    const { calls, out } = runBridge(
+      {
+        GH_STUB_ISSUE_LABELS: 'bug+priority:high',
+        KV_SEED: { 'triage-sweep-818': { signal: 'sig', run: 'run-live' } },
+        CURL_STUB_RUNS: '{"runs":[{"id":"run-live","status":"RUNNING"}]}',
+      },
+      ['--stdin'],
+      labeledEvent('cipansor-bot', 'bug')
+    );
+    expect(calls).not.toContain('DISPATCH');
+    expect(out).toContain('already has run run-live in flight');
+  });
+
   it('dispatches when a bot applies a priority label', () => {
     const { calls } = runBridge(
       { GH_STUB_ISSUE_LABELS: 'bug+priority:high' },
@@ -4092,7 +4252,7 @@ describe('issue-triage-bridge.sh', () => {
     );
     expect(kv['triage-sweep-818']).toMatchObject({
       run: 'pending',
-      extra: { conflict: 'c1' },
+      extra: { conflict: 'c1', pending: 'label' },
     });
   });
 
@@ -4311,6 +4471,8 @@ describe('issue-triage-bridge.sh', () => {
     expect(kv['triage-sweep-818']).toEqual({
       signal: signal('triaged'),
       run: 'run-1',
+
+      run_at: expect.any(Number),
     });
   });
 
@@ -4330,7 +4492,11 @@ describe('issue-triage-bridge.sh', () => {
     );
     expect(calls).toContain('DISPATCH');
     // The checkpoint is the activity the label dispatch actually answered...
-    expect(kv['triage-sweep-818']).toEqual({ signal: signal('before'), run: 'run-1' });
+    expect(kv['triage-sweep-818']).toEqual({
+      signal: signal('before'),
+      run: 'run-1',
+      run_at: expect.any(Number),
+    });
     // ...not the post-dispatch edit, which would have hidden it.
     expect(kv['triage-sweep-818']).not.toMatchObject({
       signal: signal('edited-during-dispatch'),
@@ -4746,7 +4912,11 @@ describe('issue-triage-bridge.sh', () => {
       ['--sweep']
     );
     expect(calls).toContain('DISPATCH');
-    expect(kv['triage-sweep-818']).toEqual({ signal: signal('edited'), run: 'run-1' });
+    expect(kv['triage-sweep-818']).toEqual({
+      signal: signal('edited'),
+      run: 'run-1',
+      run_at: expect.any(Number),
+    });
   });
 
   it('defers a candidate once MAX_INFLIGHT triage runs are already in flight', () => {
@@ -4793,7 +4963,11 @@ describe('issue-triage-bridge.sh', () => {
       ['--sweep']
     );
     // The checkpoint is now in the store (the run the re-dispatch started).
-    expect(kv['triage-sweep-818']).toEqual({ signal: signal('edited'), run: 'run-1' });
+    expect(kv['triage-sweep-818']).toEqual({
+      signal: signal('edited'),
+      run: 'run-1',
+      run_at: expect.any(Number),
+    });
     expect(calls).toContain('DISPATCH');
     // The legacy comment is deleted, and no new comment is written.
     expect(calls).toContain('DELETE_MARKER');
@@ -4876,6 +5050,7 @@ describe('issue-triage-bridge.sh', () => {
     expect(deferred.kv['triage-sweep-818']).toMatchObject({
       signal: signal('edited'),
       run: 'pending',
+      extra: { pending: 'activity' },
     });
     // The first-deferral time is stamped so the sweep can order it (K25, #872).
     expect(typeof (deferred.kv['triage-sweep-818'] as { at?: unknown }).at).toBe('number');
@@ -4884,7 +5059,13 @@ describe('issue-triage-bridge.sh', () => {
       {
         GH_STUB_SEARCH: '2026-10-14T02:14:15Z 818',
         GH_STUB_BODY: 'edited',
-        KV_SEED: { 'triage-sweep-818': { signal: signal('edited'), run: 'pending' } },
+        KV_SEED: {
+          'triage-sweep-818': {
+            signal: signal('edited'),
+            run: 'pending',
+            extra: { pending: 'activity' },
+          },
+        },
         CURL_STUB_RUNS: '{"runs":[]}',
         MAX_INFLIGHT: '1',
       },
@@ -4894,6 +5075,8 @@ describe('issue-triage-bridge.sh', () => {
     expect(resumed.kv['triage-sweep-818']).toEqual({
       signal: signal('edited'),
       run: 'run-1',
+
+      run_at: expect.any(Number),
     });
   });
 
@@ -4920,6 +5103,7 @@ describe('issue-triage-bridge.sh', () => {
       signal: signal('edited'),
       run: 'pending',
       at: 1700000000,
+      extra: { pending: 'activity' },
     });
     expect(calls).not.toContain('POST_MARKER');
     expect(calls).not.toContain('PATCH_BODY');
@@ -4949,7 +5133,11 @@ describe('issue-triage-bridge.sh', () => {
     expect(calls).toContain('/issues/818');
     expect(calls).toContain('DISPATCH');
     // The deferred checkpoint is answered (its run recorded), not left pending.
-    expect(kv['triage-sweep-818']).toEqual({ signal: signal('edited'), run: 'run-1' });
+    expect(kv['triage-sweep-818']).toEqual({
+      signal: signal('edited'),
+      run: 'run-1',
+      run_at: expect.any(Number),
+    });
   });
 
   it('advances a deferred tail across three sweeps instead of deferring it again', () => {
@@ -4996,7 +5184,11 @@ describe('issue-triage-bridge.sh', () => {
       ['--sweep']
     );
     expect(third.calls).toContain('/issues/818');
-    expect(third.kv['triage-sweep-818']).toEqual({ signal: signal('edited'), run: 'run-1' });
+    expect(third.kv['triage-sweep-818']).toEqual({
+      signal: signal('edited'),
+      run: 'run-1',
+      run_at: expect.any(Number),
+    });
   });
 
   it('orders deferred issues oldest-first, so the longest wait wins the slot', () => {
@@ -5059,7 +5251,11 @@ describe('issue-triage-bridge.sh', () => {
       ['--recover-ready']
     );
     expect(recovered.calls).toContain('DISPATCH');
-    expect(recovered.kv['triage-sweep-818']).toEqual({ signal: signal('edited'), run: 'run-1' });
+    expect(recovered.kv['triage-sweep-818']).toEqual({
+      signal: signal('edited'),
+      run: 'run-1',
+      run_at: expect.any(Number),
+    });
   });
 
   it('keeps the first-deferral time when a KV read hiccups in the label path', () => {
@@ -5128,9 +5324,10 @@ describe('issue-triage-bridge.sh', () => {
       ['--recover-ready']
     );
     expect(recovered.calls).toContain('DISPATCH');
-    expect(recovered.kv['triage-sweep-818']).toEqual({
+    expect(recovered.kv['triage-sweep-818']).toMatchObject({
       signal: signal('edited'),
       run: 'run-1',
+      run_at: expect.any(Number),
     });
     expect(recovered.kv['triage-retry-818']).toBeUndefined();
   });
@@ -5149,7 +5346,11 @@ describe('issue-triage-bridge.sh', () => {
       ['--sweep']
     );
     expect(calls).toContain('DISPATCH');
-    expect(kv['triage-sweep-818']).toEqual({ signal: signal('edited'), run: 'run-1' });
+    expect(kv['triage-sweep-818']).toEqual({
+      signal: signal('edited'),
+      run: 'run-1',
+      run_at: expect.any(Number),
+    });
     expect(kv['triage-retry-818']).toBeUndefined();
   });
 
@@ -5224,8 +5425,1121 @@ describe('issue-triage-bridge.sh', () => {
       ['--recover-ready']
     );
     expect(drained.calls).toContain('DISPATCH');
-    expect(drained.kv['triage-sweep-818']).toEqual({ signal: signal('edited'), run: 'run-1' });
+    expect(drained.kv['triage-sweep-818']).toEqual({
+      signal: signal('edited'),
+      run: 'run-1',
+      run_at: expect.any(Number),
+    });
     expect(drained.kv['triage-retry-818']).toBeUndefined();
+  });
+
+  it('keeps a deferred label request when a full sweep rewrites the checkpoint', () => {
+    // A label deferred while the pool is full must not be rewritten to
+    // `activity` by the next full sweep: the label run is the only review of the
+    // label change, and a later `ready` would finalise it unseen (#1195 review).
+    const deferred = runBridge(
+      {
+        KV_SEED: {
+          'triage-sweep-818': {
+            signal: signal('edited'),
+            run: 'pending',
+            at: 1700000000,
+            extra: { pending: 'label' },
+          },
+        },
+        GH_STUB_STATE_LABELS: 'open bug',
+        GH_STUB_BODY: 'edited',
+        CURL_STUB_RUNS: '{"runs":[{"status":"RUNNING"}]}',
+        MAX_INFLIGHT: '1',
+      },
+      ['--sweep']
+    );
+    expect(deferred.calls).not.toContain('DISPATCH');
+    expect(deferred.kv['triage-sweep-818']).toMatchObject({
+      run: 'pending',
+      at: 1700000000,
+      extra: { pending: 'label' },
+    });
+
+    const recovered = runBridge(
+      {
+        KV_SEED: { 'triage-sweep-818': deferred.kv['triage-sweep-818'] },
+        GH_STUB_STATE_LABELS: 'open bug ready',
+        GH_STUB_BODY: 'edited',
+        CURL_STUB_RUNS: '{"runs":[]}',
+      },
+      ['--recover-ready']
+    );
+    expect(recovered.status).toBe(0);
+    expect(recovered.calls).toContain('DISPATCH');
+    expect(recovered.kv['triage-sweep-818']).toMatchObject({ run: 'run-1' });
+  });
+
+  it('keeps a pending conflict when a ready issue finalises its activity slot', () => {
+    // Only the activity request is moot on a `ready` issue; a side correction
+    // (relabel/conflict) must survive for the recovery pass (#1195 review).
+    const { calls, kv } = runBridge(
+      {
+        KV_SEED: {
+          'triage-sweep-818': {
+            signal: signal('edited'),
+            run: 'pending',
+            extra: { pending: 'activity', conflict: 'pending' },
+          },
+        },
+        GH_STUB_STATE_LABELS: 'open bug ready',
+        GH_STUB_BODY: 'edited',
+      },
+      ['--recover-ready']
+    );
+    expect(calls).not.toContain('DISPATCH');
+    expect(kv['triage-sweep-818']).toEqual({
+      signal: signal('edited'),
+      run: '',
+      extra: { conflict: 'pending' },
+    });
+  });
+
+  it('finalises a deferred activity on an in-progress issue instead of leaving it pending', () => {
+    const { calls, kv } = runBridge(
+      {
+        KV_SEED: {
+          'triage-sweep-818': {
+            signal: signal('edited'),
+            run: 'pending',
+            extra: { pending: 'activity' },
+          },
+        },
+        GH_STUB_STATE_LABELS: 'open bug in-progress',
+        GH_STUB_BODY: 'edited',
+      },
+      ['--sweep']
+    );
+    expect(calls).not.toContain('DISPATCH');
+    expect(kv['triage-sweep-818']).toBeUndefined();
+  });
+
+  it('finalises a deferred activity on an in-progress issue in recovery', () => {
+    // The review's finding: `--recover-ready` must not leave the pending
+    // activity checkpoint on an `in-progress` issue, nor dispatch it.
+    const { calls, kv, status } = runBridge(
+      {
+        KV_SEED: {
+          'triage-sweep-818': {
+            signal: signal('edited'),
+            run: 'pending',
+            extra: { pending: 'activity' },
+          },
+        },
+        GH_STUB_STATE_LABELS: 'open bug in-progress',
+        GH_STUB_BODY: 'edited',
+      },
+      ['--recover-ready']
+    );
+    expect(status).toBe(0);
+    expect(calls).not.toContain('DISPATCH');
+    const sweep = kv['triage-sweep-818'] as { run?: string } | undefined;
+    expect(sweep?.run ?? '').toBe('');
+  });
+
+  it('queues a label change that lands while the issue has a run in flight', () => {
+    // Another bot's label write during a run is not discarded: it is separate
+    // work, folded in after the run finishes (#1195 review).
+    const event = JSON.stringify({
+      action: 'labeled',
+      sender: { login: 'cipansor-bot' },
+      label: { name: 'bug' },
+      issue: { number: 818 },
+    });
+    const { calls, kv } = runBridge(
+      {
+        KV_SEED: { 'triage-sweep-818': { signal: signal('edited'), run: 'r1' } },
+        GH_STUB_STATE_LABELS: 'open bug',
+        GH_STUB_BODY: 'edited',
+        CURL_STUB_RUNS: '{"runs":[{"id":"r1","status":"RUNNING"}]}',
+      },
+      ['--stdin'],
+      event
+    );
+    expect(calls).not.toContain('DISPATCH');
+    expect(kv['triage-retry-818']).toMatchObject({ signal: signal('edited'), kind: 'label' });
+  });
+
+  it('does not queue a label that matches the run’s own recorded state', () => {
+    // The run sets priority/status itself. A label event with the same state is
+    // the run's own write, not a second request; queueing it would start a
+    // self-triggering second run (#1195 review).
+    const event = JSON.stringify({
+      action: 'labeled',
+      sender: { login: 'cipansor-bot' },
+      label: { name: 'bug' },
+      issue: { number: 818 },
+    });
+    const { calls, kv } = runBridge(
+      {
+        KV_SEED: {
+          'triage-sweep-818': { signal: signal('edited'), run: 'r1' },
+          'triage-state-818': {
+            state: 'bug+priority:medium',
+            at: Math.floor(Date.now() / 1000),
+          },
+        },
+        GH_STUB_STATE_LABELS: 'open bug priority:medium',
+        GH_STUB_BODY: 'edited',
+        CURL_STUB_RUNS: '{"runs":[{"id":"r1","status":"RUNNING"}]}',
+      },
+      ['--stdin'],
+      event
+    );
+    expect(calls).not.toContain('DISPATCH');
+    expect(kv['triage-retry-818']).toBeUndefined();
+  });
+
+  it('queues a comment that lands while the issue has a bridge run in flight', () => {
+    const event = JSON.stringify({
+      action: 'created',
+      sender: { login: 'reporter' },
+      comment: { body: 'more info' },
+      issue: { number: 818 },
+    });
+    const { calls, kv } = runBridge(
+      {
+        KV_SEED: { 'triage-sweep-818': { signal: signal('edited'), run: 'r1' } },
+        GH_STUB_STATE_LABELS: 'open bug',
+        GH_STUB_BODY: 'edited',
+        CURL_STUB_RUNS: '{"runs":[{"id":"r1","status":"RUNNING"}]}',
+      },
+      ['--comment'],
+      event
+    );
+    expect(calls).not.toContain('DISPATCH');
+    expect(kv['triage-retry-818']).toMatchObject({ kind: 'activity' });
+  });
+
+  it('records a finished checkpoint when the triage comment arrives', () => {
+    // A `question` issue must not be re-dispatched just because the native run
+    // wrote no checkpoint; the answer itself closes the episode (#1195 review).
+    const event = JSON.stringify({
+      action: 'created',
+      sender: { login: 'cipansor-bot' },
+      comment: { body: '<!-- sdlc:triase -->\n\n## Triase\nok' },
+      issue: { number: 818 },
+    });
+    const { calls, kv } = runBridge(
+      {
+        GH_STUB_BODY: 'edited',
+        GH_STUB_RAW_COMMENTS_JSON: JSON.stringify([
+          {
+            user: { login: 'cipansor-bot' },
+            body: '<!-- sdlc:triase -->',
+            updated_at: '2026-11-30T00:00:00Z',
+          },
+        ]),
+      },
+      ['--comment'],
+      event
+    );
+    expect(calls).not.toContain('DISPATCH');
+    expect(kv['triage-sweep-818']).toEqual({ signal: signal('edited'), run: '' });
+    expect(kv['triage-native-818']).toBeUndefined();
+  });
+
+  it('does not trust a triage answer older than the run it is checking', () => {
+    // #1191's root cause: a completed run that triaged a different issue must
+    // not be credited with an old answer on this one (#1195 review).
+    const { calls } = runBridge(
+      {
+        KV_SEED: {
+          'triage-sweep-818': { signal: signal('edited'), run: 'r1', run_at: 1790000000 },
+        },
+        GH_STUB_STATE_LABELS: 'open bug ready',
+        GH_STUB_BODY: 'edited',
+        CURL_STUB_RUNS: '{"runs":[{"id":"r1","status":"COMPLETED"}]}',
+        GH_STUB_RAW_COMMENTS_JSON: JSON.stringify([
+          {
+            user: { login: 'cipansor-bot' },
+            body: '<!-- sdlc:triase -->',
+            updated_at: '2026-01-01T00:00:00Z',
+          },
+        ]),
+      },
+      ['--recover-ready']
+    );
+    expect(calls).toContain('DISPATCH');
+  });
+
+  it('keeps a deferred maintainer mention on a ready issue through the regular sweep', () => {
+    // The scheduled flow runs the regular sweep before recovery. The sweep must
+    // not finalise a mention it cannot dispatch; recovery is the pass that can.
+    const seed = {
+      'triage-sweep-818': {
+        signal: signal('edited'),
+        run: 'pending',
+        mention: true,
+        extra: { pending: 'activity' },
+      },
+    };
+    const swept = runBridge(
+      { KV_SEED: seed, GH_STUB_STATE_LABELS: 'open bug ready', GH_STUB_BODY: 'edited' },
+      ['--sweep']
+    );
+    expect(swept.calls).not.toContain('DISPATCH');
+    expect(swept.kv['triage-sweep-818']).toMatchObject({
+      run: 'pending',
+      mention: true,
+      extra: { pending: 'activity' },
+    });
+
+    const recovered = runBridge(
+      {
+        KV_SEED: swept.kv,
+        GH_STUB_STATE_LABELS: 'open bug ready',
+        GH_STUB_BODY: 'edited',
+        CURL_STUB_RUNS: '{"runs":[]}',
+      },
+      ['--recover-ready']
+    );
+    expect(recovered.calls).toContain('DISPATCH');
+  });
+
+  it('keeps a deferred maintainer mention on an in-progress issue through the regular sweep', () => {
+    const seed = {
+      'triage-sweep-818': {
+        signal: signal('edited'),
+        run: 'pending',
+        mention: true,
+        extra: { pending: 'activity' },
+      },
+    };
+    const swept = runBridge(
+      { KV_SEED: seed, GH_STUB_STATE_LABELS: 'open bug in-progress', GH_STUB_BODY: 'edited' },
+      ['--sweep']
+    );
+    expect(swept.calls).not.toContain('DISPATCH');
+    expect(swept.kv['triage-sweep-818']).toMatchObject({ run: 'pending', mention: true });
+
+    const recovered = runBridge(
+      {
+        KV_SEED: swept.kv,
+        GH_STUB_STATE_LABELS: 'open bug in-progress',
+        GH_STUB_BODY: 'edited',
+        CURL_STUB_RUNS: '{"runs":[]}',
+      },
+      ['--recover-ready']
+    );
+    expect(recovered.calls).toContain('DISPATCH');
+  });
+
+  it('waits for the run in flight when a comment changes the signal, then consumes the retry', () => {
+    // Dispatching the new signal while the old run is in flight starts a second
+    // run; the retry marker then starts a third after the second answers (#1195
+    // review).
+    const base = {
+      KV_SEED: {
+        'triage-sweep-818': {
+          signal: signal('before'),
+          run: 'r1',
+          run_at: 1796000000,
+        },
+        'triage-retry-818': { signal: signal('after'), at: 1796000001, kind: 'activity' },
+      },
+      GH_STUB_SEARCH: '2026-10-14T02:14:15Z 818',
+      GH_STUB_STATE_LABELS: 'open bug question',
+      GH_STUB_BODY: 'after',
+      GH_STUB_TRIAGE_ANSWER: '0',
+    };
+
+    const waiting = runBridge(
+      { ...base, CURL_STUB_RUNS: '{"runs":[{"id":"r1","status":"RUNNING"}]}' },
+      ['--sweep']
+    );
+    expect(waiting.calls).not.toContain('DISPATCH');
+    expect(waiting.kv['triage-retry-818']).toBeDefined();
+
+    const dispatched = runBridge(
+      { ...base, CURL_STUB_RUNS: '{"runs":[{"id":"r1","status":"COMPLETED"}]}' },
+      ['--sweep']
+    );
+    expect(dispatched.calls).toContain('DISPATCH');
+    expect(dispatched.kv['triage-retry-818']).toBeUndefined();
+    expect(dispatched.kv['triage-sweep-818']).toMatchObject({
+      signal: signal('after'),
+      run: 'run-1',
+    });
+
+    const answered = runBridge(
+      {
+        KV_SEED: dispatched.kv,
+        GH_STUB_SEARCH: '2026-10-14T02:14:15Z 818',
+        GH_STUB_STATE_LABELS: 'open bug question',
+        GH_STUB_BODY: 'after',
+        CURL_STUB_RUNS: '{"runs":[{"id":"run-1","status":"COMPLETED"}]}',
+      },
+      ['--sweep']
+    );
+    expect(answered.calls).not.toContain('DISPATCH');
+    expect(answered.kv['triage-sweep-818']).toEqual({ signal: signal('after'), run: '' });
+  });
+
+  it('dates a body answer by its edit, not the issue updated_at', () => {
+    const body = '<!-- sdlc:triase -->\n\n## Triase\nok';
+    const old = JSON.stringify({
+      data: {
+        repository: {
+          issue: {
+            createdAt: '2026-01-01T00:00:00Z',
+            userContentEdits: { nodes: [{ editedAt: '2026-01-01T00:00:00Z' }] },
+          },
+        },
+      },
+    });
+    const fresh = JSON.stringify({
+      data: {
+        repository: {
+          issue: {
+            createdAt: '2026-01-01T00:00:00Z',
+            userContentEdits: { nodes: [{ editedAt: '2026-12-01T00:00:00Z' }] },
+          },
+        },
+      },
+    });
+    const base = {
+      KV_SEED: {
+        'triage-sweep-818': { signal: signal(body), run: 'r1', run_at: 1790000000 },
+      },
+      GH_STUB_STATE_LABELS: 'open bug ready',
+      GH_STUB_BODY: body,
+      GH_STUB_TRIAGE_ANSWER: '0',
+      CURL_STUB_RUNS: '{"runs":[{"id":"r1","status":"COMPLETED"}]}',
+    };
+
+    const stale = runBridge({ ...base, GH_STUB_BODY_EDIT_JSON: old }, ['--recover-ready']);
+    expect(stale.calls).toContain('DISPATCH');
+
+    const covered = runBridge({ ...base, GH_STUB_BODY_EDIT_JSON: fresh }, ['--recover-ready']);
+    expect(covered.calls).not.toContain('DISPATCH');
+    expect(covered.kv['triage-sweep-818']).toEqual({ signal: signal(body), run: '' });
+  });
+
+  it('queues a label when a side relabel run is still in flight', () => {
+    // The main slot can be empty while `--relabel`/`--type-conflict` is running;
+    // that run writes labels too, so a label event must not start a second one.
+    const { calls, kv } = runBridge(
+      {
+        GH_STUB_ISSUE_LABELS: 'enhancement+priority:high',
+        GH_STUB_STATE_LABELS: 'open bug priority:medium',
+        CURL_STUB_RUNS: '{"runs":[{"id":"relabel-run","status":"RUNNING"}]}',
+        KV_SEED: {
+          'triage-sweep-818': { signal: signal(''), run: '', extra: { relabel: 'relabel-run' } },
+        },
+      },
+      ['--stdin'],
+      labeledEvent('cipansor-bot', 'priority:high')
+    );
+    expect(calls).not.toContain('DISPATCH');
+    expect(kv['triage-retry-818']).toMatchObject({ kind: 'label' });
+  });
+
+  it('requires a reply after a queued mention, not just after the old run', () => {
+    // The old run answered at 10:00:00; the maintainer mentioned the bot at
+    // 10:00:30 while it was still running. The 10:00:00 answer must not satisfy
+    // the mention, even with the run-clock tolerance (#1195 review).
+    const answerAt = 1796000000;
+    const answerIso = new Date(answerAt * 1000).toISOString().replace('.000Z', 'Z');
+    const { calls, kv } = runBridge(
+      {
+        KV_SEED: {
+          'triage-sweep-818': {
+            signal: signal('before'),
+            run: 'r1',
+            run_at: 1795999990,
+          },
+          'triage-retry-818': {
+            signal: signal('after'),
+            at: 1796000030,
+            activity_at: 1796000030,
+            mention: true,
+            kind: 'activity',
+          },
+        },
+        GH_STUB_SEARCH: '2026-11-30T10:00:30Z 818',
+        GH_STUB_STATE_LABELS: 'open bug question',
+        GH_STUB_BODY: 'after',
+        GH_STUB_RAW_COMMENTS_JSON: JSON.stringify([
+          {
+            id: 1,
+            user: { login: 'cipansor-bot' },
+            body: '<!-- sdlc:triase -->',
+            created_at: answerIso,
+            updated_at: answerIso,
+          },
+        ]),
+        CURL_STUB_RUNS: '{"runs":[{"id":"r1","status":"COMPLETED"}]}',
+      },
+      ['--sweep']
+    );
+    expect(calls).toContain('DISPATCH');
+    expect(kv['triage-retry-818']).toBeUndefined();
+    expect(kv['triage-sweep-818']).toMatchObject({
+      signal: signal('after'),
+      run: 'run-1',
+    });
+  });
+
+  it('does not treat a basmalah prepend as a triage answer', () => {
+    const summary = '<!-- sdlc:triase -->\n\n## Triase\nold';
+    const body = `Bismillah\n\n${summary}`;
+    const event = JSON.stringify({
+      action: 'edited',
+      sender: { login: 'cipansor-bot' },
+      issue: { number: 818, body },
+      changes: { body: { from: summary } },
+    });
+    const { calls, kv } = runBridge(
+      { GH_STUB_BODY: body, GH_STUB_RAW_COMMENTS_JSON: '[]' },
+      ['--edited'],
+      event
+    );
+    expect(calls).not.toContain('DISPATCH');
+    expect(kv['triage-sweep-818']).toBeUndefined();
+  });
+
+  it('finalises a bot summary edit with the new hash and keeps side slots', () => {
+    const body = '<!-- sdlc:triase -->\n\n## Triase\nnew';
+    const event = JSON.stringify({
+      action: 'edited',
+      sender: { login: 'cipansor-bot' },
+      issue: { number: 818, body },
+      changes: { body: { from: 'old body' } },
+    });
+    const { calls, kv } = runBridge(
+      {
+        KV_SEED: {
+          'triage-sweep-818': {
+            signal: signal('old body'),
+            run: 'r1',
+            run_at: 1796000000,
+            extra: { conflict: 'c1' },
+          },
+        },
+        GH_STUB_BODY: body,
+        GH_STUB_RAW_COMMENTS_JSON: '[]',
+      },
+      ['--edited'],
+      event
+    );
+    expect(calls).not.toContain('DISPATCH');
+    expect(kv['triage-sweep-818']).toMatchObject({
+      signal: signal(body),
+      run: '',
+      extra: { conflict: 'c1' },
+    });
+  });
+
+  it('keeps a deferred mention pending when the summary edit arrives', () => {
+    const body = '<!-- sdlc:triase -->\n\n## Triase\nnew';
+    const event = JSON.stringify({
+      action: 'edited',
+      sender: { login: 'cipansor-bot' },
+      issue: { number: 818, body },
+      changes: { body: { from: 'before' } },
+    });
+    const edited = runBridge(
+      {
+        KV_SEED: {
+          'triage-sweep-818': {
+            signal: signal('before'),
+            run: 'pending',
+            at: 1796000000,
+            mention: true,
+            extra: { pending: 'activity' },
+          },
+        },
+        GH_STUB_BODY: body,
+        GH_STUB_RAW_COMMENTS_JSON: '[]',
+      },
+      ['--edited'],
+      event
+    );
+    expect(edited.kv['triage-sweep-818']).toMatchObject({
+      signal: signal(body),
+      run: 'pending',
+      at: 1796000000,
+      mention: true,
+      extra: { pending: 'activity' },
+    });
+
+    const recovered = runBridge(
+      {
+        KV_SEED: edited.kv,
+        GH_STUB_STATE_LABELS: 'open bug ready',
+        GH_STUB_BODY: body,
+        CURL_STUB_RUNS: '{"runs":[]}',
+      },
+      ['--recover-ready']
+    );
+    expect(recovered.status).toBe(0);
+    expect(recovered.calls).toContain('DISPATCH');
+  });
+
+  it('keeps the activity time when a deferred mention is dispatched', () => {
+    const { calls, kv, status } = runBridge(
+      {
+        KV_SEED: {
+          'triage-sweep-818': {
+            signal: signal('body'),
+            run: 'pending',
+            at: 1796000000,
+            activity_at: 1796000000,
+            mention: true,
+            extra: { pending: 'activity' },
+          },
+        },
+        GH_STUB_STATE_LABELS: 'open bug ready',
+        GH_STUB_BODY: 'body',
+        CURL_STUB_RUNS: '{"runs":[]}',
+      },
+      ['--recover-ready']
+    );
+    expect(status).toBe(0);
+    expect(calls).toContain('DISPATCH');
+    expect(kv['triage-sweep-818']).toMatchObject({
+      run: 'run-1',
+      activity_at: 1796000000,
+    });
+  });
+
+  it('keeps a label queued after the main run when the summary edit arrives', () => {
+    const body = '<!-- sdlc:triase -->\n\n## Triase\nnew';
+    const event = JSON.stringify({
+      action: 'edited',
+      sender: { login: 'cipansor-bot' },
+      issue: { number: 818, body },
+      changes: { body: { from: 'before' } },
+    });
+    const edited = runBridge(
+      {
+        KV_SEED: {
+          'triage-sweep-818': {
+            signal: signal('before'),
+            run: 'r1',
+            run_at: 1796000000,
+            extra: { pending: 'label' },
+          },
+        },
+        GH_STUB_BODY: body,
+        GH_STUB_RAW_COMMENTS_JSON: '[]',
+      },
+      ['--edited'],
+      event
+    );
+    // The summary answers the main run; the label request must survive the
+    // conditional update, then the recovery pass must still see it.
+    expect(edited.kv['triage-sweep-818']).toMatchObject({
+      run: '',
+      extra: { pending: 'label' },
+    });
+
+    const recovered = runBridge(
+      {
+        KV_SEED: edited.kv,
+        GH_STUB_STATE_LABELS: 'open bug ready',
+        GH_STUB_ISSUE_LABELS: 'bug+priority:high',
+        GH_STUB_BODY: body,
+        CURL_STUB_RUNS: '{"runs":[]}',
+      },
+      ['--recover-ready']
+    );
+    expect(recovered.calls).toContain('DISPATCH');
+    expect(recovered.kv['triage-sweep-818']).toMatchObject({ run: 'run-1' });
+  });
+
+  it('keeps a deferred label pending when the summary edit arrives', () => {
+    const body = '<!-- sdlc:triase -->\n\n## Triase\nnew';
+    const event = JSON.stringify({
+      action: 'edited',
+      sender: { login: 'cipansor-bot' },
+      issue: { number: 818, body },
+      changes: { body: { from: 'before' } },
+    });
+    const edited = runBridge(
+      {
+        KV_SEED: {
+          'triage-sweep-818': {
+            signal: signal('before'),
+            run: 'pending',
+            at: 1796000000,
+            extra: { pending: 'label' },
+          },
+        },
+        GH_STUB_BODY: body,
+        GH_STUB_RAW_COMMENTS_JSON: '[]',
+      },
+      ['--edited'],
+      event
+    );
+    expect(edited.kv['triage-sweep-818']).toMatchObject({
+      signal: signal(body),
+      run: 'pending',
+      at: 1796000000,
+      extra: { pending: 'label' },
+    });
+
+    const recovered = runBridge(
+      {
+        KV_SEED: edited.kv,
+        GH_STUB_STATE_LABELS: 'open bug ready',
+        GH_STUB_ISSUE_LABELS: 'bug+priority:high',
+        GH_STUB_BODY: body,
+        CURL_STUB_RUNS: '{"runs":[]}',
+      },
+      ['--recover-ready']
+    );
+    expect(recovered.status).toBe(0);
+    expect(recovered.calls).toContain('DISPATCH');
+  });
+
+  it('accepts a reply published after the comment but before the workflow ran', () => {
+    // The maintainer commented at 10:00:05; the bot replied at 10:00:20; the
+    // runner only processed the comment at 10:00:35. The reply answers the
+    // comment, so the queued retry must be finalised, not dispatched again.
+    const replyAt = 1796032820;
+    const replyIso = new Date(replyAt * 1000).toISOString().replace('.000Z', 'Z');
+    const { calls, kv, status } = runBridge(
+      {
+        KV_SEED: {
+          'triage-sweep-818': {
+            signal: signal('before'),
+            run: 'r1',
+            run_at: 1796032800,
+          },
+          'triage-retry-818': {
+            signal: signal('after'),
+            at: 1796032835,
+            activity_at: 1796032805,
+            mention: true,
+            kind: 'activity',
+          },
+        },
+        GH_STUB_SEARCH: '2026-11-30T10:00:05Z 818',
+        GH_STUB_STATE_LABELS: 'open bug question',
+        GH_STUB_BODY: 'after',
+        GH_STUB_RAW_COMMENTS_JSON: JSON.stringify([
+          {
+            id: 1,
+            user: { login: 'cipansor-bot' },
+            body: '<!-- sdlc:triase -->',
+            created_at: replyIso,
+            updated_at: replyIso,
+          },
+        ]),
+        CURL_STUB_RUNS: '{"runs":[{"id":"r1","status":"COMPLETED"}]}',
+      },
+      ['--sweep']
+    );
+    expect(status).toBe(0);
+    expect(calls).not.toContain('DISPATCH');
+    expect(kv['triage-retry-818']).toBeUndefined();
+    expect(kv['triage-sweep-818']).toMatchObject({
+      signal: signal('after'),
+      run: '',
+    });
+  });
+
+  it('queues a comment with its GitHub creation time, not the runner time', () => {
+    const event = JSON.stringify({
+      action: 'created',
+      sender: { login: 'adminypc' },
+      issue: { number: 818 },
+      comment: {
+        body: '@cipansor-bot koreksi',
+        author_association: 'MEMBER',
+        created_at: '2026-11-30T10:00:05Z',
+      },
+    });
+    const { kv, status } = runBridge(
+      {
+        KV_SEED: {
+          'triage-sweep-818': {
+            signal: signal('before'),
+            run: 'r1',
+            run_at: 1796000000,
+          },
+        },
+        GH_STUB_BODY: 'after',
+        CURL_STUB_RUNS: '{"runs":[{"id":"r1","status":"RUNNING"}]}',
+      },
+      ['--comment'],
+      event
+    );
+    expect(status).toBe(0);
+    expect(kv['triage-retry-818']).toMatchObject({
+      activity_at: 1796032805,
+      mention: true,
+    });
+  });
+
+  it('uses the edited version of the comment that the signal hashes', () => {
+    // The reporter commented at 10:00:05, the bot replied at 10:00:20, and the
+    // reporter edited the comment at 10:00:25 before the runner read it at
+    // 10:00:35. The reply predates the version the signal hashes, so the sweep
+    // must dispatch instead of consuming the queue as answered.
+    const event = JSON.stringify({
+      action: 'created',
+      sender: { login: 'reporter' },
+      issue: { number: 818 },
+      comment: {
+        id: 77,
+        body: 'repro',
+        author_association: 'NONE',
+        created_at: '2026-11-30T10:00:05Z',
+      },
+    });
+    const live = JSON.stringify([
+      {
+        id: 77,
+        user: { login: 'reporter' },
+        body: 'repro + details',
+        created_at: '2026-11-30T10:00:05Z',
+        updated_at: '2026-11-30T10:00:25Z',
+      },
+      {
+        id: 78,
+        user: { login: 'cipansor-bot' },
+        body: '<!-- sdlc:triase -->',
+        created_at: '2026-11-30T10:00:20Z',
+        updated_at: '2026-11-30T10:00:20Z',
+      },
+    ]);
+    const first = runBridge(
+      {
+        KV_SEED: {
+          'triage-sweep-818': {
+            signal: signal('before'),
+            run: 'r1',
+            run_at: 1796032800,
+          },
+        },
+        GH_STUB_BODY: 'body',
+        GH_STUB_RAW_COMMENTS_JSON: live,
+        CURL_STUB_RUNS: '{"runs":[{"id":"r1","status":"RUNNING"}]}',
+      },
+      ['--comment'],
+      event
+    );
+    expect(first.status).toBe(0);
+    expect(first.kv['triage-retry-818']).toMatchObject({ activity_at: 1796032825 });
+
+    const second = runBridge(
+      {
+        KV_SEED: first.kv,
+        GH_STUB_BODY: 'body',
+        GH_STUB_RAW_COMMENTS_JSON: live,
+        GH_STUB_SEARCH: '2026-11-30T10:00:05Z 818',
+        GH_STUB_STATE_LABELS: 'open bug question',
+        CURL_STUB_RUNS: '{"runs":[{"id":"r1","status":"COMPLETED"}]}',
+      },
+      ['--sweep']
+    );
+    expect(second.status).toBe(0);
+    expect(second.calls).toContain('DISPATCH');
+    expect(second.kv['triage-retry-818']).toBeUndefined();
+  });
+
+  it('uses the latest body edit time for a body-edit event', () => {
+    // The event payload says 10:00:05, the reporter edited the body again at
+    // 10:00:25, and the bot replied at 10:00:20. The reply predates the body the
+    // signal hashes, so the sweep must dispatch, not consume the queue.
+    const event = JSON.stringify({
+      action: 'edited',
+      sender: { login: 'reporter' },
+      issue: { number: 818, body: 'body', updated_at: '2026-11-30T10:00:05Z' },
+      changes: { body: { from: 'old' } },
+    });
+    const bodyEdit = JSON.stringify({
+      data: {
+        repository: {
+          issue: {
+            createdAt: '2026-11-30T10:00:00Z',
+            userContentEdits: {
+              nodes: [{ editedAt: '2026-11-30T10:00:25Z', editor: { login: 'reporter' } }],
+            },
+          },
+        },
+      },
+    });
+    const reply = JSON.stringify([
+      {
+        id: 78,
+        user: { login: 'cipansor-bot' },
+        body: '<!-- sdlc:triase -->',
+        created_at: '2026-11-30T10:00:20Z',
+        updated_at: '2026-11-30T10:00:20Z',
+      },
+    ]);
+    const first = runBridge(
+      {
+        KV_SEED: {
+          'triage-sweep-818': {
+            signal: signal('before'),
+            run: 'r1',
+            run_at: 1796032800,
+          },
+        },
+        GH_STUB_BODY: 'body',
+        GH_STUB_BODY_EDIT_JSON: bodyEdit,
+        GH_STUB_RAW_COMMENTS_JSON: reply,
+        CURL_STUB_RUNS: '{"runs":[{"id":"r1","status":"RUNNING"}]}',
+      },
+      ['--edited'],
+      event
+    );
+    expect(first.status).toBe(0);
+    expect(first.kv['triage-retry-818']).toMatchObject({ activity_at: 1796032825 });
+
+    const second = runBridge(
+      {
+        KV_SEED: first.kv,
+        GH_STUB_BODY: 'body',
+        GH_STUB_BODY_EDIT_JSON: bodyEdit,
+        GH_STUB_RAW_COMMENTS_JSON: reply,
+        GH_STUB_SEARCH: '2026-11-30T10:00:05Z 818',
+        GH_STUB_STATE_LABELS: 'open bug question',
+        CURL_STUB_RUNS: '{"runs":[{"id":"r1","status":"COMPLETED"}]}',
+      },
+      ['--sweep']
+    );
+    expect(second.status).toBe(0);
+    expect(second.calls).toContain('DISPATCH');
+    expect(second.kv['triage-retry-818']).toBeUndefined();
+  });
+
+  it('ignores a bot basmalah edit when dating a reporter body edit', () => {
+    // The reporter edited at 10:00:05; the bot replied at 10:00:20; the basmalah
+    // workflow edited the body at 10:00:25. The reply answers the reporter's
+    // edit, so the bot edit must not move the cutoff past the reply.
+    const event = JSON.stringify({
+      action: 'edited',
+      sender: { login: 'reporter' },
+      issue: { number: 818, body: 'body', updated_at: '2026-11-30T10:00:05Z' },
+      changes: { body: { from: 'old' } },
+    });
+    const bodyEdit = JSON.stringify({
+      data: {
+        repository: {
+          issue: {
+            createdAt: '2026-11-30T10:00:00Z',
+            userContentEdits: {
+              nodes: [
+                { editedAt: '2026-11-30T10:00:05Z', editor: { login: 'reporter' } },
+                { editedAt: '2026-11-30T10:00:25Z', editor: { login: 'cipansor-bot' } },
+              ],
+            },
+          },
+        },
+      },
+    });
+    const reply = JSON.stringify([
+      {
+        id: 78,
+        user: { login: 'cipansor-bot' },
+        body: '<!-- sdlc:triase -->',
+        created_at: '2026-11-30T10:00:20Z',
+        updated_at: '2026-11-30T10:00:20Z',
+      },
+    ]);
+    const first = runBridge(
+      {
+        KV_SEED: {
+          'triage-sweep-818': {
+            signal: signal('before'),
+            run: 'r1',
+            run_at: 1796032800,
+          },
+        },
+        GH_STUB_BODY: 'body',
+        GH_STUB_BODY_EDIT_JSON: bodyEdit,
+        GH_STUB_RAW_COMMENTS_JSON: reply,
+        CURL_STUB_RUNS: '{"runs":[{"id":"r1","status":"RUNNING"}]}',
+      },
+      ['--edited'],
+      event
+    );
+    expect(first.status).toBe(0);
+    expect(first.kv['triage-retry-818']).toMatchObject({ activity_at: 1796032805 });
+
+    const second = runBridge(
+      {
+        KV_SEED: first.kv,
+        GH_STUB_BODY: 'body',
+        GH_STUB_BODY_EDIT_JSON: bodyEdit,
+        GH_STUB_RAW_COMMENTS_JSON: reply,
+        GH_STUB_SEARCH: '2026-11-30T10:00:05Z 818',
+        GH_STUB_STATE_LABELS: 'open bug question',
+        CURL_STUB_RUNS: '{"runs":[{"id":"r1","status":"COMPLETED"}]}',
+      },
+      ['--sweep']
+    );
+    expect(second.status).toBe(0);
+    expect(second.calls).not.toContain('DISPATCH');
+    expect(second.kv['triage-retry-818']).toBeUndefined();
+  });
+
+  it('uses the latest non-fleet edit when a maintainer edits after a reporter', () => {
+    // Reporter edit 10:00:05, bot reply 10:00:20, maintainer edit 10:00:25,
+    // basmalah bot edit 10:00:30. The queued hash is the maintainer version, so
+    // the reply must not be accepted as its answer.
+    const event = JSON.stringify({
+      action: 'edited',
+      sender: { login: 'reporter' },
+      issue: { number: 818, body: 'body', updated_at: '2026-11-30T10:00:05Z' },
+      changes: { body: { from: 'old' } },
+    });
+    const bodyEdit = JSON.stringify({
+      data: {
+        repository: {
+          issue: {
+            createdAt: '2026-11-30T10:00:00Z',
+            userContentEdits: {
+              nodes: [
+                { editedAt: '2026-11-30T10:00:05Z', editor: { login: 'reporter' } },
+                { editedAt: '2026-11-30T10:00:25Z', editor: { login: 'maintainer' } },
+                { editedAt: '2026-11-30T10:00:30Z', editor: { login: 'cipansor-bot' } },
+              ],
+            },
+          },
+        },
+      },
+    });
+    const reply = JSON.stringify([
+      {
+        id: 78,
+        user: { login: 'cipansor-bot' },
+        body: '<!-- sdlc:triase -->',
+        created_at: '2026-11-30T10:00:20Z',
+        updated_at: '2026-11-30T10:00:20Z',
+      },
+    ]);
+    const first = runBridge(
+      {
+        KV_SEED: {
+          'triage-sweep-818': {
+            signal: signal('before'),
+            run: 'r1',
+            run_at: 1796032800,
+          },
+        },
+        GH_STUB_BODY: 'body',
+        GH_STUB_BODY_EDIT_JSON: bodyEdit,
+        GH_STUB_RAW_COMMENTS_JSON: reply,
+        CURL_STUB_RUNS: '{"runs":[{"id":"r1","status":"RUNNING"}]}',
+      },
+      ['--edited'],
+      event
+    );
+    expect(first.status).toBe(0);
+    expect(first.kv['triage-retry-818']).toMatchObject({ activity_at: 1796032825 });
+
+    const second = runBridge(
+      {
+        KV_SEED: first.kv,
+        GH_STUB_BODY: 'body',
+        GH_STUB_BODY_EDIT_JSON: bodyEdit,
+        GH_STUB_RAW_COMMENTS_JSON: reply,
+        GH_STUB_SEARCH: '2026-11-30T10:00:05Z 818',
+        GH_STUB_STATE_LABELS: 'open bug question',
+        CURL_STUB_RUNS: '{"runs":[{"id":"r1","status":"COMPLETED"}]}',
+      },
+      ['--sweep']
+    );
+    expect(second.status).toBe(0);
+    expect(second.calls).toContain('DISPATCH');
+    expect(second.kv['triage-retry-818']).toBeUndefined();
+  });
+
+  it('keeps the webhook time when the edit history lags behind it', () => {
+    // The API history still says 10:00:05 while the event payload says 10:00:25;
+    // the bot replied at 10:00:20. The event time is the lower bound, so the
+    // reply must not be accepted as an answer to the newer edit.
+    const event = JSON.stringify({
+      action: 'edited',
+      sender: { login: 'reporter' },
+      issue: { number: 818, body: 'body', updated_at: '2026-11-30T10:00:25Z' },
+      changes: { body: { from: 'old' } },
+    });
+    const bodyEdit = JSON.stringify({
+      data: {
+        repository: {
+          issue: {
+            createdAt: '2026-11-30T10:00:00Z',
+            userContentEdits: {
+              nodes: [{ editedAt: '2026-11-30T10:00:05Z', editor: { login: 'reporter' } }],
+            },
+          },
+        },
+      },
+    });
+    const reply = JSON.stringify([
+      {
+        id: 78,
+        user: { login: 'cipansor-bot' },
+        body: '<!-- sdlc:triase -->',
+        created_at: '2026-11-30T10:00:20Z',
+        updated_at: '2026-11-30T10:00:20Z',
+      },
+    ]);
+    const first = runBridge(
+      {
+        KV_SEED: {
+          'triage-sweep-818': {
+            signal: signal('before'),
+            run: 'r1',
+            run_at: 1796032800,
+          },
+        },
+        GH_STUB_BODY: 'body',
+        GH_STUB_BODY_EDIT_JSON: bodyEdit,
+        GH_STUB_RAW_COMMENTS_JSON: reply,
+        CURL_STUB_RUNS: '{"runs":[{"id":"r1","status":"RUNNING"}]}',
+      },
+      ['--edited'],
+      event
+    );
+    expect(first.status).toBe(0);
+    expect(first.kv['triage-retry-818']).toMatchObject({ activity_at: 1796032825 });
+
+    const second = runBridge(
+      {
+        KV_SEED: first.kv,
+        GH_STUB_BODY: 'body',
+        GH_STUB_BODY_EDIT_JSON: bodyEdit,
+        GH_STUB_RAW_COMMENTS_JSON: reply,
+        GH_STUB_SEARCH: '2026-11-30T10:00:25Z 818',
+        GH_STUB_STATE_LABELS: 'open bug question',
+        CURL_STUB_RUNS: '{"runs":[{"id":"r1","status":"COMPLETED"}]}',
+      },
+      ['--sweep']
+    );
+    expect(second.status).toBe(0);
+    expect(second.calls).toContain('DISPATCH');
+    expect(second.kv['triage-retry-818']).toBeUndefined();
+  });
+
+  it('records a finished checkpoint when the triage body edit arrives', () => {
+    const body = '<!-- sdlc:triase -->\n\n## Triase\nok';
+    const event = JSON.stringify({
+      action: 'edited',
+      sender: { login: 'cipansor-bot' },
+      issue: { number: 818, body },
+      changes: { body: { from: 'old' } },
+    });
+    const { calls, kv } = runBridge(
+      { GH_STUB_BODY: body, GH_STUB_RAW_COMMENTS_JSON: '[]' },
+      ['--edited'],
+      event
+    );
+    expect(calls).not.toContain('DISPATCH');
+    expect(kv['triage-sweep-818']).toEqual({ signal: signal(body), run: '' });
   });
 
   // ---- #1031 review: legacy-marker migration edge cases --------------------
@@ -5299,7 +6613,11 @@ describe('issue-triage-bridge.sh', () => {
       ['--recover-ready']
     );
     expect(calls).toContain('DISPATCH');
-    expect(kv['triage-sweep-818']).toEqual({ signal: signal('edited'), run: 'run-1' });
+    expect(kv['triage-sweep-818']).toEqual({
+      signal: signal('edited'),
+      run: 'run-1',
+      run_at: expect.any(Number),
+    });
   });
 
   it('adopts a legacy marker whose comment sits past the comment-page cap', () => {
@@ -5322,7 +6640,11 @@ describe('issue-triage-bridge.sh', () => {
     );
     expect(calls).toContain('/issues?state=open&labels=ready');
     expect(calls).toContain('DISPATCH');
-    expect(kv['triage-sweep-818']).toEqual({ signal: signal('edited'), run: 'run-1' });
+    expect(kv['triage-sweep-818']).toEqual({
+      signal: signal('edited'),
+      run: 'run-1',
+      run_at: expect.any(Number),
+    });
   });
 
   it('adopts a legacy marker found on a second page of ready issues', () => {
@@ -5340,7 +6662,11 @@ describe('issue-triage-bridge.sh', () => {
     );
     expect(calls).toContain('page=2');
     expect(calls).toContain('DISPATCH');
-    expect(kv['triage-sweep-818']).toEqual({ signal: signal('edited'), run: 'run-1' });
+    expect(kv['triage-sweep-818']).toEqual({
+      signal: signal('edited'),
+      run: 'run-1',
+      run_at: expect.any(Number),
+    });
   });
 
   it('deletes a status-only legacy marker on a ready issue when purging', () => {
@@ -5388,7 +6714,11 @@ describe('issue-triage-bridge.sh', () => {
     );
     expect(calls).toContain('DISPATCH');
     expect(status).toBe(0);
-    expect(kv['triage-sweep-818']).toEqual({ signal: signal('triaged'), run: 'run-1' });
+    expect(kv['triage-sweep-818']).toEqual({
+      signal: signal('triaged'),
+      run: 'run-1',
+      run_at: expect.any(Number),
+    });
     expect(kv['triage-state-818']).toBeUndefined();
   });
 
@@ -5447,6 +6777,7 @@ describe('issue-triage-bridge.sh', () => {
     expect(kv['triage-sweep-818']).toEqual({
       signal: signal('edited'),
       run: 'run-1',
+      run_at: expect.any(Number),
       attempt: 1,
     });
   });
@@ -5590,6 +6921,8 @@ describe('issue-triage-bridge.sh', () => {
     expect(kv['triage-sweep-818']).toEqual({
       signal: signal('edited-again'),
       run: 'run-1',
+
+      run_at: expect.any(Number),
     });
   });
 
@@ -5801,5 +7134,88 @@ describe('lifecycle cleanup is wired into a workflow', () => {
     expect(wf).toMatch(/schedule:/);
     expect(wf).toContain('--sweep');
     expect(wf).toContain('secrets.CIPANSOR_BOT_TOKEN || github.token');
+  });
+});
+
+describe('issue-triage-bridge.sh native issues.opened marker', () => {
+  // The automation's own `issues.opened` trigger starts a run without a bridge
+  // checkpoint. The bridge marks the issue so the sweep/label/comment paths do
+  // not start a second run for the same episode (#1195).
+  const now = () => Math.floor(Date.now() / 1000);
+  const openedEvent = (number = 818) =>
+    JSON.stringify({ action: 'opened', sender: { login: 'adminypc' }, issue: { number } });
+  const commentEvent = (sender: string, body: string) =>
+    JSON.stringify({
+      action: 'created',
+      sender: { login: sender },
+      issue: { number: 818, labels: [{ name: 'bug' }, { name: 'priority:high' }] },
+      comment: { body },
+    });
+
+  it('marks the issue when the native issues.opened trigger starts a run', () => {
+    const { kv, out } = runBridge({}, ['--opened'], openedEvent());
+    expect(kv['triage-native-818']).toMatchObject({ at: expect.any(Number) });
+    expect(out).toContain('native issues.opened run owns');
+  });
+
+  it('does not dispatch the sweep while the native marker is fresh', () => {
+    const { calls, out } = runBridge(
+      {
+        KV_SEED: { 'triage-native-818': { at: now() } },
+        GH_STUB_SEARCH: '2026-10-14T02:14:15Z 818',
+        GH_STUB_BODY: 'new issue',
+      },
+      ['--sweep']
+    );
+    expect(calls).not.toContain('DISPATCH');
+    expect(out).toContain('native issues.opened run is still in flight');
+  });
+
+  it('does not dispatch a label while the native marker is fresh', () => {
+    const { calls, out } = runBridge(
+      { KV_SEED: { 'triage-native-818': { at: now() } } },
+      ['--stdin'],
+      JSON.stringify({
+        action: 'labeled',
+        sender: { login: 'cipansor-bot' },
+        label: { name: 'priority:high' },
+        issue: { number: 818, labels: [{ name: 'bug' }, { name: 'priority:high' }] },
+      })
+    );
+    expect(calls).not.toContain('DISPATCH');
+    expect(out).toContain('native issues.opened run is still in flight');
+  });
+
+  it('does not dispatch a comment while the native marker is fresh', () => {
+    const { calls, out } = runBridge(
+      { KV_SEED: { 'triage-native-818': { at: now() } } },
+      ['--comment'],
+      commentEvent('reporter', 'any update?')
+    );
+    expect(calls).not.toContain('DISPATCH');
+    expect(out).toContain('native issues.opened run is still in flight');
+  });
+
+  it('dispatches once the native marker is stale', () => {
+    const { calls } = runBridge(
+      {
+        KV_SEED: { 'triage-native-818': { at: now() - 1000 } },
+        GH_STUB_SEARCH: '2026-10-14T02:14:15Z 818',
+        GH_STUB_BODY: 'new issue',
+        CURL_STUB_RUNS: '{"runs":[]}',
+      },
+      ['--sweep']
+    );
+    expect(calls).toContain('DISPATCH');
+  });
+
+  it('clears the native marker when the triage comment arrives', () => {
+    const { kv, out } = runBridge(
+      { KV_SEED: { 'triage-native-818': { at: now() } } },
+      ['--comment'],
+      commentEvent('cipansor-bot', '<!-- sdlc:triase -->\n## Triase')
+    );
+    expect(kv['triage-native-818']).toBeUndefined();
+    expect(out).toContain('cleared the native marker');
   });
 });
