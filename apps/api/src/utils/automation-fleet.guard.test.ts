@@ -246,6 +246,7 @@ case "$url" in
     printf '%s' "$runs_json" | jq -c --argjson o "$off" --argjson l "$lim" '{runs: (.runs[$o:($o+$l)])}'
     exit 0 ;;
 esac
+[ -n "\${CURL_STUB_DISPATCH_FAIL:-}" ] && code=503
 log "DISPATCH $url"
 [ -n "$out" ] && printf '{"status":"accepted","id":"%s"}' "\${CURL_STUB_RUN_ID-run-1}" > "$out"
 printf '%s' "$code"
@@ -1773,18 +1774,21 @@ describe('issue-triage-bridge.sh --recover-ready', () => {
   it('fails the recovery step when a dispatch is rejected, so it is visible', () => {
     // R481: a rejected dispatch must not leave the workflow green; the exit
     // status (not only the message) proves it.
-    const { calls, out, status } = runBridge(
+    const { calls, out, status, kv } = runBridge(
       {
         KV_SEED: { 'triage-sweep-818': { signal: signal('edited'), run: 'pending' } },
         GH_STUB_STATE_LABELS: 'open bug ready',
         GH_STUB_BODY: 'edited',
-        CURL_STUB_CODE: '503',
+        CURL_STUB_DISPATCH_FAIL: '1',
       },
       ['--recover-ready']
     );
     expect(calls).toContain('DISPATCH');
     expect(out).toContain('recovery dispatch(es) failed');
     expect(status).not.toBe(0);
+    // The target written before the POST is removed when the POST is rejected,
+    // so a later run does not read a stale target.
+    expect(kv['triage-target-818']).toBeUndefined();
   });
 
   it('leaves a ready issue with no checkpoint untouched in the recovery pass', () => {
