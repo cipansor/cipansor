@@ -231,9 +231,10 @@ STATE_PREFIX="<!-- triage-bridge:"
 # the run's outcome); returns non-zero on a non-2xx answer so the caller can
 # withhold the checkpoint and retry later.
 RUN_ID=""
+RUN_AT=""
 dispatch() { # dispatch <number> <reason> <key>
   n="$1"; reason="$2"; key="$3"
-  RUN_ID=""
+  RUN_ID=""; RUN_AT=""
   if [ -z "${OPENHANDS_API_KEY:-}" ]; then
     echo "::error::OPENHANDS_API_KEY is not set; the triage owner cannot be dispatched for #$n."
     return 1
@@ -251,6 +252,7 @@ dispatch() { # dispatch <number> <reason> <key>
   body=$(jq -n --arg source triage-bridge --argjson issue "$n" \
     --arg reason "$reason" --arg key "$key" \
     '{source: $source, issue: $issue, reason: $reason, key: $key}')
+  RUN_AT=$(date -u +%s)
   code=$("$CURL" -s -o /tmp/triage-bridge.out -w '%{http_code}' -X POST \
     "$API/$TRIAGE_ID/dispatch" \
     -H "Authorization: Bearer $OPENHANDS_API_KEY" \
@@ -498,7 +500,7 @@ MARK_MENTION=0
 # side write that carries the checkpoint forward (#877 review).
 MARK_ATTEMPT=0
 read_sweep_marker() { # read_sweep_marker <number>
-  SIGNAL=""; MARK_RUN=""; MARK_EXTRA="{}"; MARK_AT=""; MARK_FORM="none"; MARK_ACTIVE=0; MARK_PENDING=0; MARK_MENTION=0; MARK_ATTEMPT=0; MARK_PENDING_KIND=""
+  SIGNAL=""; MARK_RUN=""; MARK_RUN_AT=""; MARK_EXTRA="{}"; MARK_AT=""; MARK_FORM="none"; MARK_ACTIVE=0; MARK_PENDING=0; MARK_MENTION=0; MARK_ATTEMPT=0; MARK_PENDING_KIND=""
   # `|| rc=$?` (not `; rc=$?`): a 404 is a normal answer, and under `set -e` a
   # bare failing command aborts the script — the direct callers in
   # `recover_ready`/`purge_markers` are not inside an `if`, so the absent-key
@@ -511,13 +513,15 @@ read_sweep_marker() { # read_sweep_marker <number>
   esac
   SIGNAL=$(printf '%s' "$KV_JSON" | jq -r '.signal // ""' 2>/dev/null) || SIGNAL=""
   MARK_RUN=$(printf '%s' "$KV_JSON" | jq -r '.run // ""' 2>/dev/null) || MARK_RUN=""
+  MARK_RUN_AT=$(printf '%s' "$KV_JSON" | jq -r '.run_at // ""' 2>/dev/null) || MARK_RUN_AT=""
+  case "$MARK_RUN_AT" in '' | *[!0-9]*) MARK_RUN_AT="" ;; esac
   MARK_EXTRA=$(printf '%s' "$KV_JSON" | jq -c '.extra // {}' 2>/dev/null) || MARK_EXTRA="{}"
   MARK_PENDING_KIND=$(printf '%s' "$KV_JSON" | jq -r '.extra.pending // ""' 2>/dev/null) || MARK_PENDING_KIND=""
   MARK_AT=$(printf '%s' "$KV_JSON" | jq -r '.at // ""' 2>/dev/null) || MARK_AT=""
   case "$MARK_AT" in '' | *[!0-9]*) MARK_AT="" ;; esac
   MARK_ATTEMPT=$(printf '%s' "$KV_JSON" | jq -r '.attempt // 0' 2>/dev/null) || MARK_ATTEMPT=0
   case "$MARK_ATTEMPT" in '' | *[!0-9]*) MARK_ATTEMPT=0 ;; esac
-  [ -n "$SIGNAL" ] || { SIGNAL=""; MARK_RUN=""; MARK_EXTRA="{}"; MARK_AT=""; MARK_ATTEMPT=0; MARK_PENDING_KIND=""; MARK_FORM="none"; return 0; }
+  [ -n "$SIGNAL" ] || { SIGNAL=""; MARK_RUN=""; MARK_RUN_AT=""; MARK_EXTRA="{}"; MARK_AT=""; MARK_ATTEMPT=0; MARK_PENDING_KIND=""; MARK_FORM="none"; return 0; }
   MARK_FORM="some"
   case "$(printf '%s' "$KV_JSON" | jq -r '.mention // false' 2>/dev/null)" in
     true) MARK_MENTION=1 ;;
@@ -640,13 +644,18 @@ run_status() { # run_status <run-id>
 #
 # A read failure prints 1 (trust the run) so a hiccup does not re-dispatch every
 # sweep.
-triage_answered() { # triage_answered <number>; prints 1 when an answer is present
-  n="$1"
+triage_answered() { # triage_answered <number> [since-epoch]; prints 1 when an answer is present and not older than the run
+  n="$1"; since="${2:-0}"
+  case "$since" in '' | *[!0-9]*) since=0 ;; esac
   body=$(gh api "repos/$REPO/issues/$n" 2>/dev/null) || { printf '1'; return 0; }
+  has_answer=0
+  body_at=0
   if printf '%s' "$body" \
     | jq -e '(.body // "") | (contains("<!-- sdlc:triase") or test("(?m)^## Triase"))' \
       >/dev/null 2>&1; then
-    printf '1'; return 0
+    has_answer=1
+    body_at=$(printf '%s' "$body" | jq -r '.updated_at // empty | try fromdateiso8601 catch 0' 2>/dev/null) || body_at=0
+    case "$body_at" in '' | *[!0-9]*) body_at=0 ;; esac
   fi
   comments=$(gh api --paginate "repos/$REPO/issues/$n/comments?per_page=100" 2>/dev/null) \
     || { printf '1'; return 0; }
@@ -662,12 +671,25 @@ triage_answered() { # triage_answered <number>; prints 1 when an answer is prese
   # answer": a hiccup must not re-dispatch every sweep.
   printf '%s' "$comments" | jq -s -e 'length > 0 and all(.[]; type == "array")' \
     >/dev/null 2>&1 || { printf '1'; return 0; }
-  if printf '%s' "$comments" \
-    | jq -s -e '[.[][] | select((.user.login // "") == "cipansor-bot") | select((.body // "") | (contains("<!-- sdlc:triase") or test("(?m)^## Triase")))] | length > 0' \
-      >/dev/null 2>&1; then
-    printf '1'; return 0
+  comment_count=$(printf '%s' "$comments" \
+    | jq -s -r '[.[][] | select((.user.login // "") == "cipansor-bot") | select((.body // "") | (contains("<!-- sdlc:triase") or test("(?m)^## Triase")))] | length' 2>/dev/null) || comment_count=0
+  case "$comment_count" in '' | *[!0-9]*) comment_count=0 ;; esac
+  [ "$comment_count" -gt 0 ] && has_answer=1
+  comment_at=$(printf '%s' "$comments" \
+    | jq -s -r '[.[][] | select((.user.login // "") == "cipansor-bot") | select((.body // "") | (contains("<!-- sdlc:triase") or test("(?m)^## Triase"))) | (.updated_at // .created_at // empty) | try fromdateiso8601 catch empty] | max // 0' 2>/dev/null) || comment_at=0
+  case "$comment_at" in '' | *[!0-9]*) comment_at=0 ;; esac
+  [ "$has_answer" = 1 ] || { printf '0'; return 0; }
+  latest=$body_at
+  [ "$comment_at" -gt "$latest" ] && latest=$comment_at
+  # An answer with no usable timestamp cannot be proven stale; trust it rather
+  # than retrying forever on a fixture or an old comment shape.
+  [ "$latest" -gt 0 ] || { printf '1'; return 0; }
+  if [ "$since" -gt 0 ]; then
+    # A small tolerance covers the run's clock against GitHub's timestamps.
+    cutoff=$((since - 60))
+    [ "$latest" -ge "$cutoff" ] || { printf '0'; return 0; }
   fi
-  printf '0'
+  printf '1'
 }
 
 # How many triage runs are RUNNING/PENDING right now, so the sweep can defer the
@@ -762,18 +784,30 @@ MARK_WRITE_OK=0
 # is dispatching under — and otherwise carried from <stored> while the signal
 # matches and a slot is still open (`run` non-empty), so a deferral or a side
 # write cannot silently reset the budget. Echoed for `sweep_cas_write` to PUT.
-sweep_marker_value() { # sweep_marker_value <stored> <sig> <run> <at> <preserve> [mention] [attempt] [pending-kind]
-  stored="$1"; v_sig="$2"; v_run="$3"; v_at="$4"; v_preserve="$5"; v_mention="${6:-}"; v_attempt="${7:-}"; v_kind="${8:-}"
+sweep_marker_value() { # sweep_marker_value <stored> <sig> <run> <at> <preserve> [mention] [attempt] [pending-kind] [run-at]
+  stored="$1"; v_sig="$2"; v_run="$3"; v_at="$4"; v_preserve="$5"; v_mention="${6:-}"; v_attempt="${7:-}"; v_kind="${8:-}"; v_run_at="${9:-}"
+  case "$v_run_at" in '' | *[!0-9]*) v_run_at=0 ;; esac
   carry="{}"
   prev_attempt=0
+  prev_kind=""
   prev_sig=$(printf '%s' "$stored" | jq -r '.signal // ""' 2>/dev/null) || prev_sig=""
   if [ "$prev_sig" = "$v_sig" ]; then
     pa=$(printf '%s' "$stored" | jq -r '.attempt // 0' 2>/dev/null) || pa=0
     case "$pa" in '' | *[!0-9]*) pa=0 ;; esac
     prev_attempt="$pa"
+    prev_kind=$(printf '%s' "$stored" | jq -r '.extra.pending // ""' 2>/dev/null) || prev_kind=""
     if [ "$v_preserve" = 1 ] && [ -n "$v_run" ]; then
-      carry=$(printf '%s' "$stored" | jq -c 'del(.signal, .run, .at, .mention, .attempt)' 2>/dev/null) || carry="{}"
+      carry=$(printf '%s' "$stored" | jq -c 'del(.signal, .run, .run_at, .at, .mention, .attempt)' 2>/dev/null) || carry="{}"
     fi
+  fi
+  # A label request outranks an activity request for the same episode: the label
+  # run also triages the activity, so preserving `label` across a sweep
+  # re-deferral cannot lose the label review (#1195 review).
+  if [ "$v_run" = "$PENDING_RUN" ]; then
+    case "$v_kind:$prev_kind" in
+      *label*) v_kind=label ;;
+      *) [ -n "$v_kind" ] || v_kind="$prev_kind" ;;
+    esac
   fi
   mention="{}"
   if [ -n "$v_run" ]; then
@@ -787,11 +821,12 @@ sweep_marker_value() { # sweep_marker_value <stored> <sig> <run> <at> <preserve>
   # Explicit attempt wins; otherwise carry it while a slot is still open.
   [ -n "$v_attempt" ] || v_attempt="$prev_attempt"
   [ -n "$v_run" ] || v_attempt=0
-  jq -nc --arg s "$v_sig" --arg r "$v_run" --arg a "$v_at" --argjson c "$carry" --argjson mn "$mention" --argjson n "$v_attempt" --arg k "$v_kind" \
+  jq -nc --arg s "$v_sig" --arg r "$v_run" --arg a "$v_at" --argjson c "$carry" --argjson mn "$mention" --argjson n "$v_attempt" --arg k "$v_kind" --argjson ra "$v_run_at" \
     '((($c.extra // {}) | del(.pending)) + (if ($r == "pending" and $k != "") then {pending: $k} else {} end)) as $e
      | ($c | del(.extra)) + $mn + {signal: $s, run: $r}
      + (if ($e | length) > 0 then {extra: $e} else {} end)
      + (if ($r == "pending" and $a != "") then {at: ($a|tonumber)} else {} end)
+     + (if ($r != "" and $r != "pending" and $ra > 0) then {run_at: $ra} else {} end)
      + (if $n > 0 then {attempt: $n} else {} end)'
 }
 
@@ -811,6 +846,7 @@ finalise_main_value() { # finalise_main_value <stored> <sig>
     then {signal: $s, run: "", extra: (.extra | del(.pending))}
          + (if ((.attempt // 0) > 0) then {attempt: .attempt} else {} end)
          + (if (.mention // false) then {mention: true} else {} end)
+         + (if ((.run_at // 0) > 0) then {run_at: .run_at} else {} end)
     else {signal: $s, run: ""} end' 2>/dev/null \
     || jq -nc --arg s "$v_sig" '{signal: $s, run: ""}'
 }
@@ -862,12 +898,12 @@ sweep_cas_write() { # sweep_cas_write <key> <value-fn> <value-fn-args...>
   return 1
 }
 
-write_sweep_marker() { # write_sweep_marker <number> <signal> <run> [first-deferred-at] [mention] [attempt] [pending-kind]
-  n="$1"; sig="$2"; run="${3:-}"; at="${4:-}"; mention="${5:-}"; att="${6:-}"; kind="${7:-}"
+write_sweep_marker() { # write_sweep_marker <number> <signal> <run> [first-deferred-at] [mention] [attempt] [pending-kind] [run-at]
+  n="$1"; sig="$2"; run="${3:-}"; at="${4:-}"; mention="${5:-}"; att="${6:-}"; kind="${7:-}"; run_at="${8:-}"
   if [ "$run" = "$PENDING_RUN" ] && [ -z "$at" ]; then
     at=$(date -u +%s)
   fi
-  if ! sweep_cas_write "$SWEEP_KEY$n" sweep_marker_value "$sig" "$run" "$at" "$SWEEP_MARKER_PRESERVE_SLOTS" "$mention" "$att" "$kind"; then
+  if ! sweep_cas_write "$SWEEP_KEY$n" sweep_marker_value "$sig" "$run" "$at" "$SWEEP_MARKER_PRESERVE_SLOTS" "$mention" "$att" "$kind" "$run_at"; then
     echo "::warning::could not record the triage checkpoint on #$n."
   fi
 }
@@ -902,6 +938,7 @@ write_sweep_side_marker() { # write_sweep_side_marker <number> <signal> <kind> <
 remove_sweep_marker() { # remove_sweep_marker <number>
   kv_del "$SWEEP_KEY$1"
   kv_del "$NATIVE_KEY$1"
+  kv_del "triage-target-$1"
 }
 
 # --- Retry markers, for a deferral that could not reach the sweep checkpoint --
@@ -918,17 +955,20 @@ remove_sweep_marker() { # remove_sweep_marker <number>
 # on the first deferral, or the `at` already recorded by an earlier retry. The
 # `mention` flag travels with it, so a deferred maintainer mention is still
 # recognisable when the fold reaches the sweep checkpoint (#1083).
-write_retry_marker() { # write_retry_marker <number> <signal> [mention]
-  at=""
+write_retry_marker() { # write_retry_marker <number> <signal> [mention] [kind]
+  at=""; kind="${4:-label}"
+  case "$kind" in activity|label) : ;; *) kind=label ;; esac
   if kv_get "$RETRY_KEY$1"; then
     at=$(printf '%s' "$KV_JSON" | jq -r '.at // ""' 2>/dev/null) || at=""
     case "$at" in '' | *[!0-9]*) at="" ;; esac
+    prev_kind=$(printf '%s' "$KV_JSON" | jq -r '.kind // "label"' 2>/dev/null) || prev_kind=label
+    case "$prev_kind:$kind" in *label*) kind=label ;; esac
   fi
   [ -n "$at" ] || at=$(date -u +%s)
   mn=false
   if [ "${3:-}" = "1" ]; then mn=true; fi
   kv_put "$RETRY_KEY$1" \
-    "$(jq -nc --arg s "$2" --argjson a "$at" --argjson mn "$mn" '{signal: $s, at: $a, mention: $mn}')" \
+    "$(jq -nc --arg s "$2" --argjson a "$at" --argjson mn "$mn" --arg k "$kind" '{signal: $s, at: $a, mention: $mn, kind: $k}')" \
     || echo "::warning::could not record the deferred retry for #$1."
 }
 
@@ -975,14 +1015,14 @@ drain_retry_markers() {
     fi
     # A closed or `ready`-and-final issue is dropped by the pass itself
     # (`process_one`), so the fold is safe whatever the issue's state.
-    write_sweep_marker "$n" "$RETRY_SIGNAL" "$PENDING_RUN" "$at" "$RETRY_MENTION" "" "label"
+    write_sweep_marker "$n" "$RETRY_SIGNAL" "$PENDING_RUN" "$at" "$RETRY_MENTION" "" "$RETRY_KIND"
     if [ "$MARK_WRITE_OK" = 1 ]; then remove_retry_marker "$n"; fi
   done
   return 0
 }
 
-read_retry_marker() { # read_retry_marker <number>; sets RETRY_SIGNAL, RETRY_AT, RETRY_MENTION, RETRY_FORM
-  RETRY_SIGNAL=""; RETRY_AT=""; RETRY_MENTION=""; RETRY_FORM="none"
+read_retry_marker() { # read_retry_marker <number>; sets RETRY_SIGNAL, RETRY_AT, RETRY_MENTION, RETRY_KIND, RETRY_FORM
+  RETRY_SIGNAL=""; RETRY_AT=""; RETRY_MENTION=""; RETRY_KIND=""; RETRY_FORM="none"
   rc=0
   kv_get "$RETRY_KEY$1" || rc=$?
   case "$rc" in
@@ -995,7 +1035,9 @@ read_retry_marker() { # read_retry_marker <number>; sets RETRY_SIGNAL, RETRY_AT,
   case "$(printf '%s' "$KV_JSON" | jq -r '.mention // false' 2>/dev/null)" in
     true) RETRY_MENTION=1 ;;
   esac
-  [ -n "$RETRY_SIGNAL" ] || { RETRY_SIGNAL=""; RETRY_AT=""; RETRY_MENTION=""; RETRY_FORM="none"; return 0; }
+  RETRY_KIND=$(printf '%s' "$KV_JSON" | jq -r '.kind // "label"' 2>/dev/null) || RETRY_KIND=label
+  case "$RETRY_KIND" in activity|label) : ;; *) RETRY_KIND=label ;; esac
+  [ -n "$RETRY_SIGNAL" ] || { RETRY_SIGNAL=""; RETRY_AT=""; RETRY_MENTION=""; RETRY_KIND=""; RETRY_FORM="none"; return 0; }
   RETRY_FORM="some"
 }
 
@@ -1074,7 +1116,42 @@ on_label() { # on_label <event-json>
     st=$(run_status "$MARK_RUN")
     case "$st" in
       RUNNING | PENDING)
-        echo "#$number already has run $MARK_RUN in flight; not dispatching for label '$label'."
+        # Attribute the label to the active run before queueing it: the run's
+        # own correction is recorded in `triage-gate-<n>`, and a label that
+        # matches the state recorded at dispatch is the same response, not new
+        # work. Only an unattributed change is queued (#1195 review).
+        cur_state=$(issue_state "$number")
+        attributed=0
+        if [ -n "$cur_state" ] && kv_get "$GATE_KEY$number"; then
+          gate_state=$(printf '%s' "$KV_JSON" | jq -r '.state // ""' 2>/dev/null) || gate_state=""
+          gate_at=$(printf '%s' "$KV_JSON" | jq -r '.at // 0' 2>/dev/null) || gate_at=0
+          case "$gate_at" in '' | *[!0-9]*) gate_at=0 ;; esac
+          if [ -n "$gate_state" ] && [ "$gate_state" = "$cur_state" ] \
+             && [ "$(( $(date -u +%s) - gate_at ))" -lt "$BURST_WINDOW" ]; then
+            attributed=1
+          fi
+        fi
+        if [ "$attributed" = 0 ] && [ -n "$cur_state" ] && kv_get "$STATE_KEY$number"; then
+          prev_state=$(printf '%s' "$KV_JSON" | jq -r '.state // ""' 2>/dev/null) || prev_state=""
+          prev_at=$(printf '%s' "$KV_JSON" | jq -r '.at // 0' 2>/dev/null) || prev_at=0
+          case "$prev_at" in '' | *[!0-9]*) prev_at=0 ;; esac
+          if [ -n "$prev_state" ] && [ "$prev_state" = "$cur_state" ] \
+             && [ "$(( $(date -u +%s) - prev_at ))" -lt "$BURST_WINDOW" ]; then
+            attributed=1
+          fi
+        fi
+        if [ "$attributed" = 1 ]; then
+          echo "#$number's label '$label' matches the run's recorded state; not queued."
+          kv_put "$STATE_KEY$number" "$(jq -nc --arg s "$cur_state" '{state: $s, at: (now|floor)}')" || true
+          exit 0
+        fi
+        # The label is not lost: keep it as separate work so the sweep retries
+        # it after this run finishes (#1195 review). A run dispatched before the
+        # label cannot prove it reviewed the label.
+        sig=$(activity_signal "$number") || sig=""
+        [ -n "$sig" ] || sig="label-$(date -u +%s)"
+        write_retry_marker "$number" "$sig" "" "label"
+        echo "#$number already has run $MARK_RUN in flight; queued the label '$label' for after it."
         exit 0
         ;;
     esac
@@ -1163,7 +1240,7 @@ on_label() { # on_label <event-json>
         # previous behaviour — dropped the deferral entirely on a `ready` issue
         # with no pending checkpoint. The retry key keeps the deferral; both
         # passes drain it (see `drain_retry_markers`).
-        write_retry_marker "$number" "$sig"
+        write_retry_marker "$number" "$sig" "" "label"
       else
         if [ "$MARK_RUN" = "$PENDING_RUN" ]; then at="${MARK_AT:-0}"; else at=""; fi
         write_sweep_marker "$number" "$sig" "$PENDING_RUN" "$at" "" "" "label"
@@ -1175,7 +1252,7 @@ on_label() { # on_label <event-json>
     # Record the state that was answered and the run while it is in flight, so
     # the next sweep reads its outcome instead of trusting the 201 (#836).
     [ -n "$state" ] && { kv_put "$STATE_KEY$number" "$state" || true; }
-    if [ -n "$sig" ]; then write_sweep_marker "$number" "$sig" "$RUN_ID"; fi
+    if [ -n "$sig" ]; then write_sweep_marker "$number" "$sig" "$RUN_ID" "" "" "" "" "$RUN_AT"; fi
   else
     echo "::warning::#${number}'s label state stays unrecorded; a later label or the sweep retries."
     exit 1
@@ -1233,6 +1310,23 @@ on_activity() { # on_activity <kind> <event-json>
   if [ "$kind" = comment ] && [ "$sender" = "cipansor-bot" ]; then
     comment_body=$(printf '%s' "$event" | jq -r '.comment.body // empty')
     if printf '%s' "$comment_body" | grep -q '<!-- sdlc:triase'; then
+      # Record that the activity seen at this point is answered, so a `question`
+      # issue is not re-dispatched by the sweep just because its checkpoint was
+      # empty (#1195 review). A bridge checkpoint naming a run is finalised only
+      # when the signal still matches: an edit during the run stays pending.
+      sig=$(activity_signal "$number") || sig=""
+      if [ -n "$sig" ]; then
+        read_sweep_marker "$number"
+        case "$MARK_FORM" in
+          none) write_sweep_marker "$number" "$sig" "" ;;
+          some)
+            if [ "$SIGNAL" = "$sig" ] && [ -n "$MARK_RUN" ] \
+               && [ "$MARK_PENDING_KIND" != "label" ]; then
+              finalise_main_slot "$number" "$sig"
+            fi
+            ;;
+        esac
+      fi
       kv_del "$NATIVE_KEY$number"
       echo "#$number's triage comment arrived; cleared the native marker."
       exit 0
@@ -1280,6 +1374,25 @@ on_activity() { # on_activity <kind> <event-json>
     exit 0
   fi
 
+  # One run per issue: a comment or edit that lands while a bridge run for this
+  # issue is still in flight is queued, not dispatched concurrently (#1195
+  # review). The queue is a retry marker, so it is drained once the run's
+  # checkpoint is finalised; a maintainer mention keeps its flag.
+  read_sweep_marker "$number"
+  if [ -n "$MARK_RUN" ] && [ "$MARK_RUN" != "$PENDING_RUN" ]; then
+    st=$(run_status "$MARK_RUN")
+    case "$st" in
+      RUNNING | PENDING)
+        sig=$(activity_signal "$number") || sig=""
+        [ -n "$sig" ] || sig="activity-$(date -u +%s)"
+        rk=activity; [ "$MARK_PENDING_KIND" = "label" ] && rk=label
+        write_retry_marker "$number" "$sig" "$mention" "$rk"
+        echo "#$number already has run $MARK_RUN in flight; queued the activity for after it."
+        exit 0
+        ;;
+    esac
+  fi
+
   # Collapse a burst on one issue: the labeler's counterpart for comments, so
   # three comments in a row are one run, not three. A maintainer's mention is a
   # deliberate request, not a burst, so it does NOT collapse — the key holds only
@@ -1308,7 +1421,7 @@ on_activity() { # on_activity <kind> <event-json>
     if [ -n "$sig" ]; then
       read_sweep_marker "$number"
       if [ "$MARK_FORM" = "unknown" ]; then
-        write_retry_marker "$number" "$sig" "$mention"
+        write_retry_marker "$number" "$sig" "$mention" "activity"
       else
         if [ "$MARK_RUN" = "$PENDING_RUN" ]; then at="${MARK_AT:-0}"; else at=""; fi
         write_sweep_marker "$number" "$sig" "$PENDING_RUN" "$at" "$mention" "" "activity"
@@ -1319,7 +1432,7 @@ on_activity() { # on_activity <kind> <event-json>
 
   if dispatch "$number" "$kind" "activity-$kind"; then
     kv_put "$ACTIVITY_KEY$number" "$(jq -nc --argjson at "$now" '{at: $at}')" || true
-    [ -n "$sig" ] && write_sweep_marker "$number" "$sig" "$RUN_ID" "" "$mention"
+    [ -n "$sig" ] && write_sweep_marker "$number" "$sig" "$RUN_ID" "" "$mention" "" "" "$RUN_AT"
   else
     echo "::warning::#${number}'s activity dispatch failed; the sweep retries it."
     exit 1
@@ -1544,14 +1657,32 @@ process_one() { # process_one <number> <inflight> [scope_ok]
         case " $state " in
           *" in-progress "*)
             read_sweep_marker "$n"
-            if [ "$MARK_MENTION" = 1 ]; then ok=1; fi
+            # A maintainer mention re-opens the episode; a pending relabel or
+            # type-conflict slot is a label correction that must still be read
+            # after the main activity was finalised (#1195 review).
+            side=$(checkpoint_slot_values "$MARK_EXTRA" | grep -v '^$' | head -1)
+            if [ "$MARK_MENTION" = 1 ] || [ -n "$side" ]; then ok=1; fi
             ;;
           *) ok=1 ;;
         esac
       fi
       if [ "$ok" != "1" ]; then
         read_sweep_marker "$n"
-        if [ "$MARK_FORM" = "some" ] && [ -z "$MARK_RUN" ]; then remove_sweep_marker "$n"; fi
+        # A deferred *activity* dispatch on an `in-progress` issue is moot: the
+        # issue is already being implemented, so re-dispatching it can only
+        # mis-target another issue. Finalise only the main slot, keeping any
+        # label-correction slot the sweep still has to read (#1195 review).
+        if [ "$MARK_FORM" = "some" ] && [ "$MARK_RUN" = "$PENDING_RUN" ] \
+           && [ "$MARK_PENDING_KIND" = "activity" ]; then
+          echo "#$n is in-progress and its deferred activity dispatch is moot; finalising the main slot."
+          finalise_main_slot "$n" "$SIGNAL"
+          left=$(checkpoint_slot_values "$MARK_EXTRA" | grep -v '^$' | head -1)
+          if [ -z "$left" ] && [ "$MARK_WRITE_OK" = 1 ]; then remove_sweep_marker "$n"; fi
+        elif [ "$MARK_FORM" = "some" ] && [ "$MARK_ACTIVE" = 0 ]; then
+          # A finished checkpoint is stale. An unfinished one (pending or a run
+          # id, main or side) must survive for `recover_ready`.
+          remove_sweep_marker "$n"
+        fi
         return 1
       fi
       ;;
@@ -1574,7 +1705,7 @@ process_one() { # process_one <number> <inflight> [scope_ok]
   [ -n "$sig" ] || return 1
 
   read_sweep_marker "$n"
-  prev_sig="$SIGNAL"; prev_run="$MARK_RUN"; prev_extra="$MARK_EXTRA"; prev_form="$MARK_FORM"; prev_at="$MARK_AT"; prev_attempt="$MARK_ATTEMPT"
+  prev_sig="$SIGNAL"; prev_run="$MARK_RUN"; prev_run_at="$MARK_RUN_AT"; prev_extra="$MARK_EXTRA"; prev_form="$MARK_FORM"; prev_at="$MARK_AT"; prev_attempt="$MARK_ATTEMPT"
   # A deferred `activity` dispatch on an issue that is already `ready` is moot:
   # `ready` ends the triage episode, so re-dispatching a payload-less run can
   # only mis-target another issue (#1194 → #1191). Finalise the checkpoint
@@ -1586,8 +1717,11 @@ process_one() { # process_one <number> <inflight> [scope_ok]
      && [ "$MARK_PENDING_KIND" = "activity" ]; then
     case " $state " in
       *" ready "*)
-        echo "#$n is ready and its deferred activity dispatch is moot; finalising the checkpoint."
-        write_sweep_marker "$n" "$sig" ""
+        echo "#$n is ready and its deferred activity dispatch is moot; finalising the main slot."
+        # Keep any relabel/conflict slot: only the activity request is moot.
+        finalise_main_slot "$n" "$sig"
+        left=$(checkpoint_slot_values "$MARK_EXTRA" | grep -v '^$' | head -1)
+        [ -n "$left" ] || kv_del "triage-target-$n" || true
         return 1
         ;;
     esac
@@ -1644,7 +1778,7 @@ process_one() { # process_one <number> <inflight> [scope_ok]
         COMPLETED)
           # A side run (label dispatch) names no issue either, so it is trusted
           # only when THIS issue shows a triage answer (#877 review).
-          if [ "$(triage_answered "$n")" = "1" ]; then
+          if [ "$(triage_answered "$n" "$prev_run_at")" = "1" ]; then
             slot_completed=1
           else
             echo "#$n: side run ${srun} completed but #$n shows no triage answer; retrying."
@@ -1679,7 +1813,7 @@ process_one() { # process_one <number> <inflight> [scope_ok]
           # it, because the sweep re-dispatches only when the signal changes. An
           # unanswered completed run is retried like an infra failure, bounded by
           # the same attempt cap.
-          if [ "$(triage_answered "$n")" = "1" ]; then
+          if [ "$(triage_answered "$n" "$prev_run_at")" = "1" ]; then
             echo "#$n: run ${prev_run} completed."
             slot_completed=1
           elif [ "$prev_attempt" -ge "$ATTEMPT_MAX" ]; then
@@ -1721,6 +1855,7 @@ process_one() { # process_one <number> <inflight> [scope_ok]
     if [ "$slot_failed" = 0 ] && [ "$slot_pending" = 0 ]; then
       if [ "$slot_completed" = 1 ]; then
         write_sweep_marker "$n" "$sig" ""
+        kv_del "triage-target-$n" || true
       fi
       return 1
     fi
@@ -1750,7 +1885,7 @@ process_one() { # process_one <number> <inflight> [scope_ok]
   # tulis KV memulihkan retry").
   if dispatch "$n" sweep-activity "$sig"; then
     SWEEP_MARKER_PRESERVE_SLOTS=0
-    write_sweep_marker "$n" "$sig" "$RUN_ID" "" "" "$attempt_next"
+    write_sweep_marker "$n" "$sig" "$RUN_ID" "" "" "$attempt_next" "" "$RUN_AT"
     return 0
   fi
   echo "::warning::dispatch failed for #$n; the checkpoint is unchanged, so the next sweep retries."

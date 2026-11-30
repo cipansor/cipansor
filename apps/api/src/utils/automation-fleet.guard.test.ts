@@ -351,7 +351,9 @@ case "$*" in
   *"/comments"*"-X POST"*) post "$@" ;;
   *"/comments"*)
     [ "\${GH_STUB_READ_FAIL:-}" = comments ] && exit 1
-    if [ -n "\${GH_STUB_NONFLEET:-}" ]; then
+    if [ -n "\${GH_STUB_RAW_COMMENTS_JSON:-}" ]; then
+      printf '%s\\n' "\${GH_STUB_RAW_COMMENTS_JSON}"
+    elif [ -n "\${GH_STUB_NONFLEET:-}" ]; then
       printf '[{"user":{"login":"%s"},"updated_at":"%s","body":%s}]\\n' \\
         "\${GH_STUB_NONFLEET_LOGIN:-reporter}" "\${GH_STUB_NONFLEET_AT:-2026-01-01T00:00:00Z}" \\
         "$(printf '%s' "$GH_STUB_NONFLEET" | jq -c -Rs .)"
@@ -1653,7 +1655,11 @@ describe('issue-triage-bridge.sh --recover-ready', () => {
       ['--recover-ready']
     );
     expect(calls).toContain('DISPATCH');
-    expect(kv['triage-sweep-818']).toEqual({ signal: signal('edited'), run: 'run-1' });
+    expect(kv['triage-sweep-818']).toEqual({
+      signal: signal('edited'),
+      run: 'run-1',
+      run_at: expect.any(Number),
+    });
     expect(out).toContain('recovered on ready issues');
   });
 
@@ -1700,7 +1706,11 @@ describe('issue-triage-bridge.sh --recover-ready', () => {
       ['--recover-ready']
     );
     expect(calls).toContain('DISPATCH');
-    expect(kv['triage-sweep-818']).toEqual({ signal: signal('edited'), run: 'run-1' });
+    expect(kv['triage-sweep-818']).toEqual({
+      signal: signal('edited'),
+      run: 'run-1',
+      run_at: expect.any(Number),
+    });
   });
 
   it('recovers a pending checkpoint even when its issue is outside the search window', () => {
@@ -1738,6 +1748,7 @@ describe('issue-triage-bridge.sh --recover-ready', () => {
     expect(kv['triage-sweep-818']).toEqual({
       signal: signal('edited'),
       run: 'run-1',
+      run_at: expect.any(Number),
       attempt: 1,
     });
   });
@@ -2156,6 +2167,9 @@ describe('fleet contracts', () => {
     const end = script.indexOf('"SDLC 14"', start);
     const prompt = script.slice(start, end);
     expect(prompt).toContain('triage-target-');
+    expect(prompt).toContain('claimed_by');
+    expect(prompt).toContain('claimed_at');
+    expect(prompt).toContain('if_version');
     expect(prompt).toContain('ANTI-LOOP LABEL');
     expect(prompt).toContain('triage-gate-');
   });
@@ -4409,6 +4423,8 @@ describe('issue-triage-bridge.sh', () => {
     expect(kv['triage-sweep-818']).toEqual({
       signal: signal('triaged'),
       run: 'run-1',
+
+      run_at: expect.any(Number),
     });
   });
 
@@ -4428,7 +4444,11 @@ describe('issue-triage-bridge.sh', () => {
     );
     expect(calls).toContain('DISPATCH');
     // The checkpoint is the activity the label dispatch actually answered...
-    expect(kv['triage-sweep-818']).toEqual({ signal: signal('before'), run: 'run-1' });
+    expect(kv['triage-sweep-818']).toEqual({
+      signal: signal('before'),
+      run: 'run-1',
+      run_at: expect.any(Number),
+    });
     // ...not the post-dispatch edit, which would have hidden it.
     expect(kv['triage-sweep-818']).not.toMatchObject({
       signal: signal('edited-during-dispatch'),
@@ -4844,7 +4864,11 @@ describe('issue-triage-bridge.sh', () => {
       ['--sweep']
     );
     expect(calls).toContain('DISPATCH');
-    expect(kv['triage-sweep-818']).toEqual({ signal: signal('edited'), run: 'run-1' });
+    expect(kv['triage-sweep-818']).toEqual({
+      signal: signal('edited'),
+      run: 'run-1',
+      run_at: expect.any(Number),
+    });
   });
 
   it('defers a candidate once MAX_INFLIGHT triage runs are already in flight', () => {
@@ -4891,7 +4915,11 @@ describe('issue-triage-bridge.sh', () => {
       ['--sweep']
     );
     // The checkpoint is now in the store (the run the re-dispatch started).
-    expect(kv['triage-sweep-818']).toEqual({ signal: signal('edited'), run: 'run-1' });
+    expect(kv['triage-sweep-818']).toEqual({
+      signal: signal('edited'),
+      run: 'run-1',
+      run_at: expect.any(Number),
+    });
     expect(calls).toContain('DISPATCH');
     // The legacy comment is deleted, and no new comment is written.
     expect(calls).toContain('DELETE_MARKER');
@@ -4999,6 +5027,8 @@ describe('issue-triage-bridge.sh', () => {
     expect(resumed.kv['triage-sweep-818']).toEqual({
       signal: signal('edited'),
       run: 'run-1',
+
+      run_at: expect.any(Number),
     });
   });
 
@@ -5055,7 +5085,11 @@ describe('issue-triage-bridge.sh', () => {
     expect(calls).toContain('/issues/818');
     expect(calls).toContain('DISPATCH');
     // The deferred checkpoint is answered (its run recorded), not left pending.
-    expect(kv['triage-sweep-818']).toEqual({ signal: signal('edited'), run: 'run-1' });
+    expect(kv['triage-sweep-818']).toEqual({
+      signal: signal('edited'),
+      run: 'run-1',
+      run_at: expect.any(Number),
+    });
   });
 
   it('advances a deferred tail across three sweeps instead of deferring it again', () => {
@@ -5102,7 +5136,11 @@ describe('issue-triage-bridge.sh', () => {
       ['--sweep']
     );
     expect(third.calls).toContain('/issues/818');
-    expect(third.kv['triage-sweep-818']).toEqual({ signal: signal('edited'), run: 'run-1' });
+    expect(third.kv['triage-sweep-818']).toEqual({
+      signal: signal('edited'),
+      run: 'run-1',
+      run_at: expect.any(Number),
+    });
   });
 
   it('orders deferred issues oldest-first, so the longest wait wins the slot', () => {
@@ -5165,7 +5203,11 @@ describe('issue-triage-bridge.sh', () => {
       ['--recover-ready']
     );
     expect(recovered.calls).toContain('DISPATCH');
-    expect(recovered.kv['triage-sweep-818']).toEqual({ signal: signal('edited'), run: 'run-1' });
+    expect(recovered.kv['triage-sweep-818']).toEqual({
+      signal: signal('edited'),
+      run: 'run-1',
+      run_at: expect.any(Number),
+    });
   });
 
   it('keeps the first-deferral time when a KV read hiccups in the label path', () => {
@@ -5237,6 +5279,8 @@ describe('issue-triage-bridge.sh', () => {
     expect(recovered.kv['triage-sweep-818']).toEqual({
       signal: signal('edited'),
       run: 'run-1',
+
+      run_at: expect.any(Number),
     });
     expect(recovered.kv['triage-retry-818']).toBeUndefined();
   });
@@ -5255,7 +5299,11 @@ describe('issue-triage-bridge.sh', () => {
       ['--sweep']
     );
     expect(calls).toContain('DISPATCH');
-    expect(kv['triage-sweep-818']).toEqual({ signal: signal('edited'), run: 'run-1' });
+    expect(kv['triage-sweep-818']).toEqual({
+      signal: signal('edited'),
+      run: 'run-1',
+      run_at: expect.any(Number),
+    });
     expect(kv['triage-retry-818']).toBeUndefined();
   });
 
@@ -5330,8 +5378,223 @@ describe('issue-triage-bridge.sh', () => {
       ['--recover-ready']
     );
     expect(drained.calls).toContain('DISPATCH');
-    expect(drained.kv['triage-sweep-818']).toEqual({ signal: signal('edited'), run: 'run-1' });
+    expect(drained.kv['triage-sweep-818']).toEqual({
+      signal: signal('edited'),
+      run: 'run-1',
+      run_at: expect.any(Number),
+    });
     expect(drained.kv['triage-retry-818']).toBeUndefined();
+  });
+
+  it('keeps a deferred label request when a full sweep rewrites the checkpoint', () => {
+    // A label deferred while the pool is full must not be rewritten to
+    // `activity` by the next full sweep: the label run is the only review of the
+    // label change, and a later `ready` would finalise it unseen (#1195 review).
+    const deferred = runBridge(
+      {
+        KV_SEED: {
+          'triage-sweep-818': {
+            signal: signal('edited'),
+            run: 'pending',
+            at: 1700000000,
+            extra: { pending: 'label' },
+          },
+        },
+        GH_STUB_STATE_LABELS: 'open bug',
+        GH_STUB_BODY: 'edited',
+        CURL_STUB_RUNS: '{"runs":[{"status":"RUNNING"}]}',
+        MAX_INFLIGHT: '1',
+      },
+      ['--sweep']
+    );
+    expect(deferred.calls).not.toContain('DISPATCH');
+    expect(deferred.kv['triage-sweep-818']).toMatchObject({
+      run: 'pending',
+      at: 1700000000,
+      extra: { pending: 'label' },
+    });
+
+    const recovered = runBridge(
+      {
+        KV_SEED: { 'triage-sweep-818': deferred.kv['triage-sweep-818'] },
+        GH_STUB_STATE_LABELS: 'open bug ready',
+        GH_STUB_BODY: 'edited',
+        CURL_STUB_RUNS: '{"runs":[]}',
+      },
+      ['--recover-ready']
+    );
+    expect(recovered.calls).toContain('DISPATCH');
+    expect(recovered.kv['triage-sweep-818']).toMatchObject({ run: 'run-1' });
+  });
+
+  it('keeps a pending conflict when a ready issue finalises its activity slot', () => {
+    // Only the activity request is moot on a `ready` issue; a side correction
+    // (relabel/conflict) must survive for the recovery pass (#1195 review).
+    const { calls, kv } = runBridge(
+      {
+        KV_SEED: {
+          'triage-sweep-818': {
+            signal: signal('edited'),
+            run: 'pending',
+            extra: { pending: 'activity', conflict: 'pending' },
+          },
+        },
+        GH_STUB_STATE_LABELS: 'open bug ready',
+        GH_STUB_BODY: 'edited',
+      },
+      ['--recover-ready']
+    );
+    expect(calls).not.toContain('DISPATCH');
+    expect(kv['triage-sweep-818']).toEqual({
+      signal: signal('edited'),
+      run: '',
+      extra: { conflict: 'pending' },
+    });
+  });
+
+  it('finalises a deferred activity on an in-progress issue instead of leaving it pending', () => {
+    const { calls, kv } = runBridge(
+      {
+        KV_SEED: {
+          'triage-sweep-818': {
+            signal: signal('edited'),
+            run: 'pending',
+            extra: { pending: 'activity' },
+          },
+        },
+        GH_STUB_STATE_LABELS: 'open bug in-progress',
+        GH_STUB_BODY: 'edited',
+      },
+      ['--sweep']
+    );
+    expect(calls).not.toContain('DISPATCH');
+    expect(kv['triage-sweep-818']).toBeUndefined();
+  });
+
+  it('queues a label change that lands while the issue has a run in flight', () => {
+    // Another bot's label write during a run is not discarded: it is separate
+    // work, folded in after the run finishes (#1195 review).
+    const event = JSON.stringify({
+      action: 'labeled',
+      sender: { login: 'cipansor-bot' },
+      label: { name: 'bug' },
+      issue: { number: 818 },
+    });
+    const { calls, kv } = runBridge(
+      {
+        KV_SEED: { 'triage-sweep-818': { signal: signal('edited'), run: 'r1' } },
+        GH_STUB_STATE_LABELS: 'open bug',
+        GH_STUB_BODY: 'edited',
+        CURL_STUB_RUNS: '{"runs":[{"id":"r1","status":"RUNNING"}]}',
+      },
+      ['--stdin'],
+      event
+    );
+    expect(calls).not.toContain('DISPATCH');
+    expect(kv['triage-retry-818']).toMatchObject({ signal: signal('edited'), kind: 'label' });
+  });
+
+  it('does not queue a label that matches the run’s own recorded state', () => {
+    // The run sets priority/status itself. A label event with the same state is
+    // the run's own write, not a second request; queueing it would start a
+    // self-triggering second run (#1195 review).
+    const event = JSON.stringify({
+      action: 'labeled',
+      sender: { login: 'cipansor-bot' },
+      label: { name: 'bug' },
+      issue: { number: 818 },
+    });
+    const { calls, kv } = runBridge(
+      {
+        KV_SEED: {
+          'triage-sweep-818': { signal: signal('edited'), run: 'r1' },
+          'triage-state-818': {
+            state: 'bug+priority:medium',
+            at: Math.floor(Date.now() / 1000),
+          },
+        },
+        GH_STUB_STATE_LABELS: 'open bug priority:medium',
+        GH_STUB_BODY: 'edited',
+        CURL_STUB_RUNS: '{"runs":[{"id":"r1","status":"RUNNING"}]}',
+      },
+      ['--stdin'],
+      event
+    );
+    expect(calls).not.toContain('DISPATCH');
+    expect(kv['triage-retry-818']).toBeUndefined();
+  });
+
+  it('queues a comment that lands while the issue has a bridge run in flight', () => {
+    const event = JSON.stringify({
+      action: 'created',
+      sender: { login: 'reporter' },
+      comment: { body: 'more info' },
+      issue: { number: 818 },
+    });
+    const { calls, kv } = runBridge(
+      {
+        KV_SEED: { 'triage-sweep-818': { signal: signal('edited'), run: 'r1' } },
+        GH_STUB_STATE_LABELS: 'open bug',
+        GH_STUB_BODY: 'edited',
+        CURL_STUB_RUNS: '{"runs":[{"id":"r1","status":"RUNNING"}]}',
+      },
+      ['--comment'],
+      event
+    );
+    expect(calls).not.toContain('DISPATCH');
+    expect(kv['triage-retry-818']).toMatchObject({ kind: 'activity' });
+  });
+
+  it('records a finished checkpoint when the triage comment arrives', () => {
+    // A `question` issue must not be re-dispatched just because the native run
+    // wrote no checkpoint; the answer itself closes the episode (#1195 review).
+    const event = JSON.stringify({
+      action: 'created',
+      sender: { login: 'cipansor-bot' },
+      comment: { body: '<!-- sdlc:triase -->\n\n## Triase\nok' },
+      issue: { number: 818 },
+    });
+    const { calls, kv } = runBridge(
+      {
+        GH_STUB_BODY: 'edited',
+        GH_STUB_RAW_COMMENTS_JSON: JSON.stringify([
+          {
+            user: { login: 'cipansor-bot' },
+            body: '<!-- sdlc:triase -->',
+            updated_at: '2026-11-30T00:00:00Z',
+          },
+        ]),
+      },
+      ['--comment'],
+      event
+    );
+    expect(calls).not.toContain('DISPATCH');
+    expect(kv['triage-sweep-818']).toEqual({ signal: signal('edited'), run: '' });
+    expect(kv['triage-native-818']).toBeUndefined();
+  });
+
+  it('does not trust a triage answer older than the run it is checking', () => {
+    // #1191's root cause: a completed run that triaged a different issue must
+    // not be credited with an old answer on this one (#1195 review).
+    const { calls } = runBridge(
+      {
+        KV_SEED: {
+          'triage-sweep-818': { signal: signal('edited'), run: 'r1', run_at: 1790000000 },
+        },
+        GH_STUB_STATE_LABELS: 'open bug ready',
+        GH_STUB_BODY: 'edited',
+        CURL_STUB_RUNS: '{"runs":[{"id":"r1","status":"COMPLETED"}]}',
+        GH_STUB_RAW_COMMENTS_JSON: JSON.stringify([
+          {
+            user: { login: 'cipansor-bot' },
+            body: '<!-- sdlc:triase -->',
+            updated_at: '2026-01-01T00:00:00Z',
+          },
+        ]),
+      },
+      ['--recover-ready']
+    );
+    expect(calls).toContain('DISPATCH');
   });
 
   // ---- #1031 review: legacy-marker migration edge cases --------------------
@@ -5405,7 +5668,11 @@ describe('issue-triage-bridge.sh', () => {
       ['--recover-ready']
     );
     expect(calls).toContain('DISPATCH');
-    expect(kv['triage-sweep-818']).toEqual({ signal: signal('edited'), run: 'run-1' });
+    expect(kv['triage-sweep-818']).toEqual({
+      signal: signal('edited'),
+      run: 'run-1',
+      run_at: expect.any(Number),
+    });
   });
 
   it('adopts a legacy marker whose comment sits past the comment-page cap', () => {
@@ -5428,7 +5695,11 @@ describe('issue-triage-bridge.sh', () => {
     );
     expect(calls).toContain('/issues?state=open&labels=ready');
     expect(calls).toContain('DISPATCH');
-    expect(kv['triage-sweep-818']).toEqual({ signal: signal('edited'), run: 'run-1' });
+    expect(kv['triage-sweep-818']).toEqual({
+      signal: signal('edited'),
+      run: 'run-1',
+      run_at: expect.any(Number),
+    });
   });
 
   it('adopts a legacy marker found on a second page of ready issues', () => {
@@ -5446,7 +5717,11 @@ describe('issue-triage-bridge.sh', () => {
     );
     expect(calls).toContain('page=2');
     expect(calls).toContain('DISPATCH');
-    expect(kv['triage-sweep-818']).toEqual({ signal: signal('edited'), run: 'run-1' });
+    expect(kv['triage-sweep-818']).toEqual({
+      signal: signal('edited'),
+      run: 'run-1',
+      run_at: expect.any(Number),
+    });
   });
 
   it('deletes a status-only legacy marker on a ready issue when purging', () => {
@@ -5494,7 +5769,11 @@ describe('issue-triage-bridge.sh', () => {
     );
     expect(calls).toContain('DISPATCH');
     expect(status).toBe(0);
-    expect(kv['triage-sweep-818']).toEqual({ signal: signal('triaged'), run: 'run-1' });
+    expect(kv['triage-sweep-818']).toEqual({
+      signal: signal('triaged'),
+      run: 'run-1',
+      run_at: expect.any(Number),
+    });
     expect(kv['triage-state-818']).toBeUndefined();
   });
 
@@ -5553,6 +5832,7 @@ describe('issue-triage-bridge.sh', () => {
     expect(kv['triage-sweep-818']).toEqual({
       signal: signal('edited'),
       run: 'run-1',
+      run_at: expect.any(Number),
       attempt: 1,
     });
   });
@@ -5696,6 +5976,8 @@ describe('issue-triage-bridge.sh', () => {
     expect(kv['triage-sweep-818']).toEqual({
       signal: signal('edited-again'),
       run: 'run-1',
+
+      run_at: expect.any(Number),
     });
   });
 

@@ -36,6 +36,10 @@ REQUIRED = {
         "SASARAN (WAJIB saat payload kosong)",
         "Sertakan penanda tetap `<!-- sdlc:triase -->`",
         "triage-target-",
+        "claimed_by",
+        "claimed_at",
+        "if_version",
+        "run_at",
         "ANTI-LOOP LABEL",
         "triage-gate-",
     ],
@@ -104,8 +108,25 @@ def main():
                 "overwrite the live prompt"
             )
             failed = True
-        else:
-            print(f"OK {name} ({listed['id']})")
+            continue
+        # `DEPLOY=true` updates both the API field and `prompt.txt` inside the
+        # runner tarball. Checking only the field would call a half-updated
+        # automation converged, so compare the tarball copy too (#1195 review).
+        try:
+            members = builder.tarball_members(listed["id"])
+            tarball_prompt = members.get("prompt.txt", b"").decode("utf-8", "replace")
+        except Exception as exc:
+            print(f"DRIFT {name} ({listed['id']}): could not read tarball prompt.txt: {exc}")
+            failed = True
+            continue
+        if tarball_prompt != prompt:
+            print(
+                f"DRIFT {name} ({listed['id']}): tarball prompt.txt differs from "
+                "the API prompt; DEPLOY=true did not update both copies"
+            )
+            failed = True
+            continue
+        print(f"OK {name} ({listed['id']})")
 
     return 1 if failed else 0
 
