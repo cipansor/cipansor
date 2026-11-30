@@ -519,6 +519,11 @@ read_sweep_marker() { # read_sweep_marker <number>
   case "$MARK_ACTIVITY_AT" in '' | *[!0-9]*) MARK_ACTIVITY_AT="" ;; esac
   MARK_EXTRA=$(printf '%s' "$KV_JSON" | jq -c '.extra // {}' 2>/dev/null) || MARK_EXTRA="{}"
   MARK_PENDING_KIND=$(printf '%s' "$KV_JSON" | jq -r '.extra.pending // ""' 2>/dev/null) || MARK_PENDING_KIND=""
+  # `extra.pending` is a queued request even when the main `run` slot is empty
+  # (a summary answer can finish the run while a label stays queued). Count it as
+  # an active slot so the recovery pass does not skip the checkpoint (#1195
+  # review).
+  if [ -n "$MARK_PENDING_KIND" ]; then MARK_ACTIVE=1; MARK_PENDING=1; fi
   MARK_AT=$(printf '%s' "$KV_JSON" | jq -r '.at // ""' 2>/dev/null) || MARK_AT=""
   case "$MARK_AT" in '' | *[!0-9]*) MARK_AT="" ;; esac
   MARK_ATTEMPT=$(printf '%s' "$KV_JSON" | jq -r '.attempt // 0' 2>/dev/null) || MARK_ATTEMPT=0
@@ -718,6 +723,21 @@ triage_answered() { # triage_answered <number> [since-epoch] [strict]; prints 1 
   printf '1'
 }
 
+# The GitHub timestamp of the activity that caused this event, not the time the
+# workflow runner picked it up. A reply can land between the two; using the
+# runner's clock would make that reply look older than the request (#1195
+# review). Falls back to the current time when the payload has no timestamp.
+event_activity_at() { # event_activity_at <event-json> <comment|edited>
+  iso=$(printf '%s' "$1" | jq -r --arg k "$2" '
+    if $k == "comment" then (.comment.created_at // "")
+    else (.issue.updated_at // "") end' 2>/dev/null) || iso=""
+  if [ -n "$iso" ]; then
+    at=$(date -d "$iso" +%s 2>/dev/null) || at=""
+    case "$at" in '' | *[!0-9]*) : ;; *) printf '%s' "$at"; return 0 ;; esac
+  fi
+  date -u +%s
+}
+
 # How many triage runs are RUNNING/PENDING right now, so the sweep can defer the
 # rest instead of starting more than the sandbox pool can host. Returns 0 on a
 # read failure, which makes the cap permissive rather than stalling every sweep
@@ -854,7 +874,7 @@ sweep_marker_value() { # sweep_marker_value <stored> <sig> <run> <at> <preserve>
      + (if ($e | length) > 0 then {extra: $e} else {} end)
      + (if ($r == "pending" and $a != "") then {at: ($a|tonumber)} else {} end)
      + (if ($r != "" and $r != "pending" and $ra > 0) then {run_at: $ra} else {} end)
-     + (if ($r == "pending" and $aa > 0) then {activity_at: $aa} else {} end)
+     + (if ($r != "" and $aa > 0 and $aa != $ra) then {activity_at: $aa} else {} end)
      + (if $n > 0 then {attempt: $n} else {} end)'
 }
 
@@ -870,7 +890,9 @@ sweep_marker_value() { # sweep_marker_value <stored> <sig> <run> <at> <preserve>
 finalise_main_value() { # finalise_main_value <stored> <sig> [preserve-extra]
   stored="$1"; v_sig="$2"; v_preserve_extra="${3:-0}"
   printf '%s' "$stored" | jq -c --arg s "$v_sig" --argjson pe "$v_preserve_extra" '
-    if $pe == 1
+    if $pe == 1 and (.run // "") == "pending"
+    then .signal = $s
+    elif $pe == 1
     then {signal: $s, run: ""}
          + (if ((.extra // {}) | length) > 0
             then {extra: ((.extra | del(.pending))
@@ -1478,6 +1500,7 @@ on_activity() { # on_activity <kind> <event-json>
   # review). The queue is a retry marker, so it is drained once the run's
   # checkpoint is finalised; a maintainer mention keeps its flag.
   now=$(date -u +%s)
+  activity_at=$(event_activity_at "$event" "$kind")
   read_sweep_marker "$number"
   if [ -n "$MARK_RUN" ] && [ "$MARK_RUN" != "$PENDING_RUN" ]; then
     st=$(run_status "$MARK_RUN")
@@ -1486,7 +1509,7 @@ on_activity() { # on_activity <kind> <event-json>
         sig=$(activity_signal "$number") || sig=""
         [ -n "$sig" ] || sig="activity-$(date -u +%s)"
         rk=activity; [ "$MARK_PENDING_KIND" = "label" ] && rk=label
-        write_retry_marker "$number" "$sig" "$mention" "$rk" "$now"
+        write_retry_marker "$number" "$sig" "$mention" "$rk" "$activity_at"
         echo "#$number already has run $MARK_RUN in flight; queued the activity for after it."
         exit 0
         ;;
@@ -1521,10 +1544,10 @@ on_activity() { # on_activity <kind> <event-json>
     if [ -n "$sig" ]; then
       read_sweep_marker "$number"
       if [ "$MARK_FORM" = "unknown" ]; then
-        write_retry_marker "$number" "$sig" "$mention" "activity" "$now"
+        write_retry_marker "$number" "$sig" "$mention" "activity" "$activity_at"
       else
         if [ "$MARK_RUN" = "$PENDING_RUN" ]; then at="${MARK_AT:-0}"; else at=""; fi
-        write_sweep_marker "$number" "$sig" "$PENDING_RUN" "$at" "$mention" "" "activity" "" "$now"
+        write_sweep_marker "$number" "$sig" "$PENDING_RUN" "$at" "$mention" "" "activity" "" "$activity_at"
       fi
     fi
     exit 0
@@ -1532,7 +1555,7 @@ on_activity() { # on_activity <kind> <event-json>
 
   if dispatch "$number" "$kind" "activity-$kind"; then
     kv_put "$ACTIVITY_KEY$number" "$(jq -nc --argjson at "$now" '{at: $at}')" || true
-    [ -n "$sig" ] && write_sweep_marker "$number" "$sig" "$RUN_ID" "" "$mention" "" "" "$RUN_AT" "$now"
+    [ -n "$sig" ] && write_sweep_marker "$number" "$sig" "$RUN_ID" "" "$mention" "" "" "$RUN_AT" "$activity_at"
   else
     echo "::warning::#${number}'s activity dispatch failed; the sweep retries it."
     exit 1
@@ -1927,6 +1950,7 @@ process_one() { # process_one <number> <inflight> [scope_ok]
           ;;
       esac
     done
+    if [ -n "$MARK_PENDING_KIND" ]; then slot_pending=1; fi
     if [ "$prev_run" = "$PENDING_RUN" ]; then
       slot_pending=1
     elif [ -n "$prev_run" ]; then

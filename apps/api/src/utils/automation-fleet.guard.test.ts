@@ -5294,10 +5294,9 @@ describe('issue-triage-bridge.sh', () => {
       ['--recover-ready']
     );
     expect(recovered.calls).toContain('DISPATCH');
-    expect(recovered.kv['triage-sweep-818']).toEqual({
+    expect(recovered.kv['triage-sweep-818']).toMatchObject({
       signal: signal('edited'),
       run: 'run-1',
-
       run_at: expect.any(Number),
     });
     expect(recovered.kv['triage-retry-818']).toBeUndefined();
@@ -5880,6 +5879,221 @@ describe('issue-triage-bridge.sh', () => {
       signal: signal(body),
       run: '',
       extra: { conflict: 'c1' },
+    });
+  });
+
+  it('keeps a deferred mention pending when the summary edit arrives', () => {
+    const body = '<!-- sdlc:triase -->\n\n## Triase\nnew';
+    const event = JSON.stringify({
+      action: 'edited',
+      sender: { login: 'cipansor-bot' },
+      issue: { number: 818, body },
+      changes: { body: { from: 'before' } },
+    });
+    const edited = runBridge(
+      {
+        KV_SEED: {
+          'triage-sweep-818': {
+            signal: signal('before'),
+            run: 'pending',
+            at: 1796000000,
+            mention: true,
+            extra: { pending: 'activity' },
+          },
+        },
+        GH_STUB_BODY: body,
+        GH_STUB_RAW_COMMENTS_JSON: '[]',
+      },
+      ['--edited'],
+      event
+    );
+    expect(edited.kv['triage-sweep-818']).toMatchObject({
+      signal: signal(body),
+      run: 'pending',
+      at: 1796000000,
+      mention: true,
+      extra: { pending: 'activity' },
+    });
+
+    const recovered = runBridge(
+      {
+        KV_SEED: edited.kv,
+        GH_STUB_STATE_LABELS: 'open bug ready',
+        GH_STUB_BODY: body,
+        CURL_STUB_RUNS: '{"runs":[]}',
+      },
+      ['--recover-ready']
+    );
+    expect(recovered.calls).toContain('DISPATCH');
+  });
+
+  it('keeps the activity time when a deferred mention is dispatched', () => {
+    const { calls, kv } = runBridge(
+      {
+        KV_SEED: {
+          'triage-sweep-818': {
+            signal: signal('body'),
+            run: 'pending',
+            at: 1796000000,
+            activity_at: 1796000000,
+            mention: true,
+            extra: { pending: 'activity' },
+          },
+        },
+        GH_STUB_STATE_LABELS: 'open bug ready',
+        GH_STUB_BODY: 'body',
+        CURL_STUB_RUNS: '{"runs":[]}',
+      },
+      ['--recover-ready']
+    );
+    expect(calls).toContain('DISPATCH');
+    expect(kv['triage-sweep-818']).toMatchObject({
+      run: 'run-1',
+      activity_at: 1796000000,
+    });
+  });
+
+  it('recovers a label still queued after the main run was finalised', () => {
+    const { calls, kv } = runBridge(
+      {
+        KV_SEED: {
+          'triage-sweep-818': {
+            signal: signal('body'),
+            run: '',
+            at: 1796000000,
+            extra: { pending: 'label' },
+          },
+        },
+        GH_STUB_STATE_LABELS: 'open bug ready',
+        GH_STUB_ISSUE_LABELS: 'bug+priority:high',
+        GH_STUB_BODY: 'body',
+        CURL_STUB_RUNS: '{"runs":[]}',
+      },
+      ['--recover-ready']
+    );
+    expect(calls).toContain('DISPATCH');
+    expect(kv['triage-sweep-818']).toMatchObject({ run: 'run-1' });
+  });
+
+  it('keeps a deferred label pending when the summary edit arrives', () => {
+    const body = '<!-- sdlc:triase -->\n\n## Triase\nnew';
+    const event = JSON.stringify({
+      action: 'edited',
+      sender: { login: 'cipansor-bot' },
+      issue: { number: 818, body },
+      changes: { body: { from: 'before' } },
+    });
+    const edited = runBridge(
+      {
+        KV_SEED: {
+          'triage-sweep-818': {
+            signal: signal('before'),
+            run: 'pending',
+            at: 1796000000,
+            extra: { pending: 'label' },
+          },
+        },
+        GH_STUB_BODY: body,
+        GH_STUB_RAW_COMMENTS_JSON: '[]',
+      },
+      ['--edited'],
+      event
+    );
+    expect(edited.kv['triage-sweep-818']).toMatchObject({
+      signal: signal(body),
+      run: 'pending',
+      at: 1796000000,
+      extra: { pending: 'label' },
+    });
+
+    const recovered = runBridge(
+      {
+        KV_SEED: edited.kv,
+        GH_STUB_STATE_LABELS: 'open bug ready',
+        GH_STUB_ISSUE_LABELS: 'bug+priority:high',
+        GH_STUB_BODY: body,
+        CURL_STUB_RUNS: '{"runs":[]}',
+      },
+      ['--recover-ready']
+    );
+    expect(recovered.calls).toContain('DISPATCH');
+  });
+
+  it('accepts a reply published after the comment but before the workflow ran', () => {
+    // The maintainer commented at 10:00:05; the bot replied at 10:00:20; the
+    // runner only processed the comment at 10:00:35. The reply answers the
+    // comment, so the queued retry must be finalised, not dispatched again.
+    const replyAt = 1796032820;
+    const replyIso = new Date(replyAt * 1000).toISOString().replace('.000Z', 'Z');
+    const { calls, kv } = runBridge(
+      {
+        KV_SEED: {
+          'triage-sweep-818': {
+            signal: signal('before'),
+            run: 'r1',
+            run_at: 1796032800,
+          },
+          'triage-retry-818': {
+            signal: signal('after'),
+            at: 1796032835,
+            activity_at: 1796032805,
+            mention: true,
+            kind: 'activity',
+          },
+        },
+        GH_STUB_SEARCH: '2026-11-30T10:00:05Z 818',
+        GH_STUB_STATE_LABELS: 'open bug question',
+        GH_STUB_BODY: 'after',
+        GH_STUB_RAW_COMMENTS_JSON: JSON.stringify([
+          {
+            id: 1,
+            user: { login: 'cipansor-bot' },
+            body: '<!-- sdlc:triase -->',
+            created_at: replyIso,
+            updated_at: replyIso,
+          },
+        ]),
+        CURL_STUB_RUNS: '{"runs":[{"id":"r1","status":"COMPLETED"}]}',
+      },
+      ['--sweep']
+    );
+    expect(calls).not.toContain('DISPATCH');
+    expect(kv['triage-retry-818']).toBeUndefined();
+    expect(kv['triage-sweep-818']).toMatchObject({
+      signal: signal('after'),
+      run: '',
+    });
+  });
+
+  it('queues a comment with its GitHub creation time, not the runner time', () => {
+    const event = JSON.stringify({
+      action: 'created',
+      sender: { login: 'adminypc' },
+      issue: { number: 818 },
+      comment: {
+        body: '@cipansor-bot koreksi',
+        author_association: 'MEMBER',
+        created_at: '2026-11-30T10:00:05Z',
+      },
+    });
+    const { kv } = runBridge(
+      {
+        KV_SEED: {
+          'triage-sweep-818': {
+            signal: signal('before'),
+            run: 'r1',
+            run_at: 1796000000,
+          },
+        },
+        GH_STUB_BODY: 'after',
+        CURL_STUB_RUNS: '{"runs":[{"id":"r1","status":"RUNNING"}]}',
+      },
+      ['--comment'],
+      event
+    );
+    expect(kv['triage-retry-818']).toMatchObject({
+      activity_at: 1796032805,
+      mention: true,
     });
   });
 
