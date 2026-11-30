@@ -5440,6 +5440,7 @@ describe('issue-triage-bridge.sh', () => {
       },
       ['--recover-ready']
     );
+    expect(recovered.status).toBe(0);
     expect(recovered.calls).toContain('DISPATCH');
     expect(recovered.kv['triage-sweep-818']).toMatchObject({ run: 'run-1' });
   });
@@ -5491,7 +5492,7 @@ describe('issue-triage-bridge.sh', () => {
   it('finalises a deferred activity on an in-progress issue in recovery', () => {
     // The review's finding: `--recover-ready` must not leave the pending
     // activity checkpoint on an `in-progress` issue, nor dispatch it.
-    const { calls, kv } = runBridge(
+    const { calls, kv, status } = runBridge(
       {
         KV_SEED: {
           'triage-sweep-818': {
@@ -5505,8 +5506,10 @@ describe('issue-triage-bridge.sh', () => {
       },
       ['--recover-ready']
     );
+    expect(status).toBe(0);
     expect(calls).not.toContain('DISPATCH');
-    expect(kv['triage-sweep-818']?.run ?? '').toBe('');
+    const sweep = kv['triage-sweep-818'] as { run?: string } | undefined;
+    expect(sweep?.run ?? '').toBe('');
   });
 
   it('queues a label change that lands while the issue has a run in flight', () => {
@@ -5945,11 +5948,12 @@ describe('issue-triage-bridge.sh', () => {
       },
       ['--recover-ready']
     );
+    expect(recovered.status).toBe(0);
     expect(recovered.calls).toContain('DISPATCH');
   });
 
   it('keeps the activity time when a deferred mention is dispatched', () => {
-    const { calls, kv } = runBridge(
+    const { calls, kv, status } = runBridge(
       {
         KV_SEED: {
           'triage-sweep-818': {
@@ -5967,6 +5971,7 @@ describe('issue-triage-bridge.sh', () => {
       },
       ['--recover-ready']
     );
+    expect(status).toBe(0);
     expect(calls).toContain('DISPATCH');
     expect(kv['triage-sweep-818']).toMatchObject({
       run: 'run-1',
@@ -6060,6 +6065,7 @@ describe('issue-triage-bridge.sh', () => {
       },
       ['--recover-ready']
     );
+    expect(recovered.status).toBe(0);
     expect(recovered.calls).toContain('DISPATCH');
   });
 
@@ -6069,7 +6075,7 @@ describe('issue-triage-bridge.sh', () => {
     // comment, so the queued retry must be finalised, not dispatched again.
     const replyAt = 1796032820;
     const replyIso = new Date(replyAt * 1000).toISOString().replace('.000Z', 'Z');
-    const { calls, kv } = runBridge(
+    const { calls, kv, status } = runBridge(
       {
         KV_SEED: {
           'triage-sweep-818': {
@@ -6101,6 +6107,7 @@ describe('issue-triage-bridge.sh', () => {
       },
       ['--sweep']
     );
+    expect(status).toBe(0);
     expect(calls).not.toContain('DISPATCH');
     expect(kv['triage-retry-818']).toBeUndefined();
     expect(kv['triage-sweep-818']).toMatchObject({
@@ -6120,7 +6127,7 @@ describe('issue-triage-bridge.sh', () => {
         created_at: '2026-11-30T10:00:05Z',
       },
     });
-    const { kv } = runBridge(
+    const { kv, status } = runBridge(
       {
         KV_SEED: {
           'triage-sweep-818': {
@@ -6135,6 +6142,7 @@ describe('issue-triage-bridge.sh', () => {
       ['--comment'],
       event
     );
+    expect(status).toBe(0);
     expect(kv['triage-retry-818']).toMatchObject({
       activity_at: 1796032805,
       mention: true,
@@ -6189,6 +6197,7 @@ describe('issue-triage-bridge.sh', () => {
       ['--comment'],
       event
     );
+    expect(first.status).toBe(0);
     expect(first.kv['triage-retry-818']).toMatchObject({ activity_at: 1796032825 });
 
     const second = runBridge(
@@ -6202,6 +6211,7 @@ describe('issue-triage-bridge.sh', () => {
       },
       ['--sweep']
     );
+    expect(second.status).toBe(0);
     expect(second.calls).toContain('DISPATCH');
     expect(second.kv['triage-retry-818']).toBeUndefined();
   });
