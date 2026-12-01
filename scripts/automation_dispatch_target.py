@@ -1,12 +1,13 @@
 """Claim the triage dispatch target that the issue-triage bridge queued.
 
-The bridge writes one KV entry per dispatch, ``triage-target-<issue>``, because
-``POST /automation/v1/<id>/dispatch`` carries no request body.  The agent
+The bridge writes one target entry per issue and, after ``POST /dispatch``
+returns a run id, a run-specific mapping ``triage-run-<run_id>``.  The agent
 sandbox cannot read that store: the runner process holds
 ``OPENHANDS_API_KEY``, but the agent terminal does not inherit it.  This module
-therefore runs inside the runner (before the agent prompt is sent), claims one
-target atomically with ``if_version``, and returns it so the runner can append a
-``## Dispatch Target`` block to the prompt.
+therefore runs inside the runner (before the agent prompt is sent), waits for
+the mapping belonging to *this* run, claims that exact target atomically with
+``if_version``, and returns it so the runner can append a ``## Dispatch Target``
+block to the prompt.
 
 It is copied into the automation tarball by ``deploy-sdlc-agents.py`` as
 ``dispatch_target.py``; the runner calls ``claim_dispatch_target()`` before
@@ -30,6 +31,9 @@ AUTOMATION_ID = "__TRIAGE_AUTOMATION_ID__"
 CLAIM_TTL_SECONDS = 1800
 TARGET_MAX_AGE_SECONDS = 7200
 TARGET_PREFIX = "triage-target-"
+RUN_PREFIX = "triage-run-"
+LIST_PAGE_SIZE = 100
+LIST_MAX_PAGES = 100
 _CLAIM: dict[str, Any] | None = None
 _ATEXIT_REGISTERED = False
 
@@ -95,20 +99,88 @@ def _event_issue(event_payload: dict[str, Any] | None) -> int | None:
     return number if number > 0 else None
 
 
+def _eligible_target(value: dict[str, Any], now: int) -> bool:
+    """Whether a target may still be claimed by a new run."""
+    try:
+        issue = int(value.get("issue"))
+    except (TypeError, ValueError):
+        return False
+    if issue <= 0 or value.get("completed_at") or value.get("expired_at"):
+        return False
+    at = value.get("at")
+    if isinstance(at, (int, float)) and now - int(at) > TARGET_MAX_AGE_SECONDS:
+        return False
+    if value.get("claimed_by"):
+        claimed_at = value.get("claimed_at")
+        if not isinstance(claimed_at, (int, float)):
+            return False
+        if now - int(claimed_at) < CLAIM_TTL_SECONDS:
+            return False
+    return True
+
+
+def _target_is_stale(value: dict[str, Any], now: int) -> bool:
+    """A target older than the bridge retry window, unless already terminal."""
+    if value.get("completed_at") or value.get("expired_at"):
+        return False
+    if value.get("claimed_by"):
+        claimed_at = value.get("claimed_at")
+        if isinstance(claimed_at, (int, float)) and now - int(claimed_at) < CLAIM_TTL_SECONDS:
+            return False
+    at = value.get("at")
+    return isinstance(at, (int, float)) and now - int(at) > TARGET_MAX_AGE_SECONDS
+
+
 def _target_keys(api_key: str, automation_id: str, api_url: str | None) -> list[str]:
-    query = urllib.parse.urlencode(
-        {"prefix": TARGET_PREFIX, "limit": 100, "automation_id": automation_id}
-    )
-    status, body = _request("GET", f"/kv?{query}", api_key=api_key, api_url=api_url)
-    if status != 200 or not isinstance(body, dict):
-        raise TargetClaimError(f"could not list triage targets (HTTP {status})")
-    keys = body.get("keys")
-    if not isinstance(keys, list):
-        raise TargetClaimError("target store returned no key list")
-    return [str(key) for key in keys if str(key).startswith(TARGET_PREFIX)]
+    """Every ``triage-target-*`` key, following the store's pagination."""
+    keys: list[str] = []
+    offset = 0
+    for _ in range(LIST_MAX_PAGES):
+        query = urllib.parse.urlencode(
+            {
+                "prefix": TARGET_PREFIX,
+                "limit": LIST_PAGE_SIZE,
+                "offset": offset,
+                "automation_id": automation_id,
+            }
+        )
+        status, body = _request("GET", f"/kv?{query}", api_key=api_key, api_url=api_url)
+        if status != 200 or not isinstance(body, dict):
+            raise TargetClaimError(f"could not list triage targets (HTTP {status})")
+        page = body.get("keys")
+        if not isinstance(page, list):
+            raise TargetClaimError("target store returned no key list")
+        page = [str(key) for key in page if str(key).startswith(TARGET_PREFIX)]
+        keys.extend(page)
+        total = body.get("total")
+        if isinstance(total, int) and offset + LIST_PAGE_SIZE >= total:
+            break
+        if len(page) < LIST_PAGE_SIZE:
+            break
+        offset += LIST_PAGE_SIZE
+    return list(dict.fromkeys(keys))
 
 
-def _read_target(
+def _prune_expired_targets(
+    api_key: str, automation_id: str, api_url: str | None, now: int
+) -> None:
+    """Retire stale targets with a CAS write; never delete a newer generation."""
+    for key in _target_keys(api_key, automation_id, api_url):
+        try:
+            read = _read_key(key, api_key, automation_id, api_url)
+            if read is None:
+                continue
+            value, version = read
+            if not _target_is_stale(value, now):
+                continue
+            retired = dict(value)
+            retired["expired_at"] = now
+            _write_key(key, retired, version, api_key, automation_id, api_url)
+        except TargetClaimError:
+            continue
+
+
+def _read_key(
     key: str, api_key: str, automation_id: str, api_url: str | None
 ) -> tuple[dict[str, Any], int] | None:
     query = urllib.parse.urlencode({"meta": "true", "automation_id": automation_id})
@@ -118,15 +190,15 @@ def _read_target(
     if status == 404:
         return None
     if status != 200 or not isinstance(body, dict):
-        raise TargetClaimError(f"could not read target {key} (HTTP {status})")
+        raise TargetClaimError(f"could not read {key} (HTTP {status})")
     value = body.get("value")
     version = body.get("version")
     if not isinstance(value, dict) or not isinstance(version, int):
-        raise TargetClaimError(f"target {key} has an invalid value/version")
+        raise TargetClaimError(f"{key} has an invalid value/version")
     return value, version
 
 
-def _write_target(
+def _write_key(
     key: str,
     value: dict[str, Any],
     version: int,
@@ -147,8 +219,23 @@ def _write_target(
     if status == 409:
         return False
     if status not in (200, 201):
-        raise TargetClaimError(f"could not claim target {key} (HTTP {status})")
+        raise TargetClaimError(f"could not write {key} (HTTP {status})")
     return True
+
+
+def _delete_key(key: str, api_key: str, automation_id: str, api_url: str | None) -> int:
+    query = urllib.parse.urlencode({"automation_id": automation_id})
+    status, _ = _request(
+        "DELETE",
+        f"/kv/{urllib.parse.quote(key, safe='')}?{query}",
+        api_key=api_key,
+        api_url=api_url,
+    )
+    return status
+
+
+def _mapping_key(run_id: str) -> str:
+    return f"{RUN_PREFIX}{run_id}"
 
 
 def claim_dispatch_target(
@@ -163,7 +250,7 @@ def claim_dispatch_target(
 ) -> dict[str, Any] | None:
     """Claim one queued target, or return ``None`` for a native event payload.
 
-    Raises ``TargetClaimError`` when a payload-less run has no claimable target:
+    Raises ``TargetClaimError`` when a payload-less run has no mapping/target:
     guessing is the bug this module exists to stop (fail closed).
     """
     global _CLAIM, _ATEXIT_REGISTERED
@@ -176,74 +263,94 @@ def claim_dispatch_target(
     api_key = api_key or os.environ.get("OPENHANDS_API_KEY", "")
     if not api_key:
         raise TargetClaimError("OPENHANDS_API_KEY is not available to the runner")
-    automation_id = automation_id or AUTOMATION_ID
     run_id = run_id or os.environ.get("AUTOMATION_RUN_ID") or ""
+    if not run_id:
+        raise TargetClaimError(
+            "AUTOMATION_RUN_ID is not available; cannot bind a dispatch target to this run"
+        )
+    automation_id = automation_id or AUTOMATION_ID
     now = int(time.time()) if now is None else now
-
+    try:
+        _prune_expired_targets(api_key, automation_id, api_url, now)
+    except TargetClaimError:
+        pass
     deadline = now + max(0, wait_seconds)
-    while True:
-        candidates: list[tuple[int, str]] = []
-        for key in _target_keys(api_key, automation_id, api_url):
-            read = _read_target(key, api_key, automation_id, api_url)
-            if read is None:
-                continue
-            value, _ = read
-            try:
-                issue = int(value.get("issue"))
-            except (TypeError, ValueError):
-                continue
-            if issue <= 0:
-                continue
-            at = value.get("at")
-            if isinstance(at, (int, float)) and now - int(at) > TARGET_MAX_AGE_SECONDS:
-                continue
-            claimed_at = value.get("claimed_at")
-            if value.get("claimed_by") and isinstance(claimed_at, (int, float)):
-                if now - int(claimed_at) < CLAIM_TTL_SECONDS:
-                    continue
-            candidates.append((int(at) if isinstance(at, (int, float)) else 0, key))
+    mapping_key = _mapping_key(run_id)
 
-        for _, key in sorted(candidates):
-            read = _read_target(key, api_key, automation_id, api_url)
-            if read is None:
-                continue
-            value, version = read
-            token = secrets.token_hex(8)
-            claimed = dict(value)
-            claimed.update({"claimed_by": token, "claimed_at": now, "claimed_run_id": run_id})
-            if not _write_target(key, claimed, version, api_key, automation_id, api_url):
-                continue
-            _CLAIM = {
-                "key": key,
-                "issue": int(claimed["issue"]),
-                "reason": str(claimed.get("reason") or ""),
-                "dispatch_id": str(claimed.get("dispatch_id") or key),
-                "claimed_at": now,
-                "claimed_run_id": run_id,
-                "claim_version": version + 1,
-                "claim_token": token,
-            }
-            if not _ATEXIT_REGISTERED:
-                atexit.register(release_dispatch_target)
-                _ATEXIT_REGISTERED = True
-            print(
-                "[triage-target] claimed "
-                f"issue=#{_CLAIM['issue']} key={key} version={version + 1} "
-                f"dispatch_id={_CLAIM['dispatch_id']} run={run_id or '-'}",
-                flush=True,
-            )
-            return _CLAIM
-
+    mapping: dict[str, Any] | None = None
+    while mapping is None:
+        mapping_read = _read_key(mapping_key, api_key, automation_id, api_url)
+        if mapping_read is not None:
+            mapping, _ = mapping_read
+            break
         if now >= deadline:
             raise TargetClaimError(
-                "no claimable triage-target key for this payload-less run; refusing to guess"
+                f"no dispatch mapping for run {run_id}; refusing to guess a target"
             )
         time.sleep(min(2, deadline - now))
         now = int(time.time())
 
+    target_key = str(mapping.get("target_key") or "")
+    if not target_key.startswith(TARGET_PREFIX):
+        raise TargetClaimError(f"run {run_id} mapping has an invalid target_key")
+    expected_issue = mapping.get("issue")
+    try:
+        expected_issue = int(expected_issue)
+    except (TypeError, ValueError):
+        expected_issue = 0
+
+    target_read = _read_key(target_key, api_key, automation_id, api_url)
+    if target_read is None:
+        raise TargetClaimError(f"target {target_key} for run {run_id} is missing")
+    value, version = target_read
+    if not _eligible_target(value, now):
+        raise TargetClaimError(f"target {target_key} is already claimed or no longer valid")
+    try:
+        actual_issue = int(value.get("issue"))
+    except (TypeError, ValueError):
+        raise TargetClaimError(f"target {target_key} has no valid issue")
+    if expected_issue and actual_issue != expected_issue:
+        raise TargetClaimError(
+            f"target {target_key} names #{actual_issue}, not mapping issue #{expected_issue}"
+        )
+    mapping_dispatch = str(mapping.get("dispatch_id") or "")
+    target_dispatch = str(value.get("dispatch_id") or "")
+    if mapping_dispatch and target_dispatch and mapping_dispatch != target_dispatch:
+        raise TargetClaimError(f"target {target_key} does not match run {run_id}'s dispatch")
+
+    token = secrets.token_hex(8)
+    claimed = dict(value)
+    claimed.update({"claimed_by": token, "claimed_at": now, "claimed_run_id": run_id})
+    if not _write_key(target_key, claimed, version, api_key, automation_id, api_url):
+        raise TargetClaimError(f"could not claim target {target_key}: lost a concurrent claim")
+
+    _CLAIM = {
+        "key": target_key,
+        "mapping_key": mapping_key,
+        "issue": actual_issue,
+        "reason": str(claimed.get("reason") or ""),
+        "dispatch_id": str(claimed.get("dispatch_id") or target_key),
+        "claimed_at": now,
+        "claimed_run_id": run_id,
+        "claim_version": version + 1,
+        "claim_token": token,
+        "automation_id": automation_id,
+        "api_url": api_url,
+    }
+    if not _ATEXIT_REGISTERED:
+        atexit.register(release_dispatch_target)
+        _ATEXIT_REGISTERED = True
+    print(
+        "[triage-target] claimed "
+        f"issue=#{actual_issue} key={target_key} version={version + 1} "
+        f"dispatch_id={_CLAIM['dispatch_id']} run={run_id} mapping={mapping_key}",
+        flush=True,
+    )
+    return _CLAIM
+
 
 def release_dispatch_target() -> None:
-    """Delete this run's claim after the conversation, if it still owns it."""
+    """Mark this run's target complete with CAS; never delete a newer target."""
     global _CLAIM
     claim = _CLAIM
     if claim is None:
@@ -252,28 +359,32 @@ def release_dispatch_target() -> None:
     api_key = os.environ.get("OPENHANDS_API_KEY", "")
     if not api_key:
         return
-    automation_id = AUTOMATION_ID
+    automation_id = str(claim.get("automation_id") or AUTOMATION_ID)
+    api_url = claim.get("api_url")
     try:
-        read = _read_target(claim["key"], api_key, automation_id, None)
-        if read is None:
-            return
-        value, _ = read
-        if value.get("claimed_by") != claim["claim_token"]:
-            return
-        query = urllib.parse.urlencode({"automation_id": automation_id})
-        status, _ = _request(
-            "DELETE",
-            f"/kv/{urllib.parse.quote(claim['key'], safe='')}?{query}",
-            api_key=api_key,
-        )
-        print(
-            f"[triage-target] released key={claim['key']} issue=#{claim['issue']} "
-            f"dispatch_id={claim.get('dispatch_id') or '-'} HTTP={status}",
-            flush=True,
-        )
+        read = _read_key(claim["key"], api_key, automation_id, api_url)
+        if read is not None:
+            value, version = read
+            if value.get("claimed_by") == claim["claim_token"]:
+                completed = dict(value)
+                completed.update(
+                    {"completed_at": int(time.time()), "completed_by": claim["claim_token"]}
+                )
+                if _write_key(claim["key"], completed, version, api_key, automation_id, api_url):
+                    print(
+                        f"[triage-target] released key={claim['key']} issue=#{claim['issue']} "
+                        f"dispatch_id={claim.get('dispatch_id') or '-'}",
+                        flush=True,
+                    )
     except Exception:
         # TTL is the backstop; release must never hide the triage result.
-        return
+        pass
+    try:
+        mapping_key = claim.get("mapping_key")
+        if mapping_key:
+            _delete_key(mapping_key, api_key, automation_id, api_url)
+    except Exception:
+        pass
 
 
 def render_dispatch_target(target: dict[str, Any]) -> str:

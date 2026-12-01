@@ -325,18 +325,19 @@ repositori privat:
 | Situs menurun tanpa deploy                                                                                                  | Health check App Service + availability test                          | alert dari platform                                                                                                                                                                                  |
 | Anggaran terlampaui                                                                                                         | laporan pemakaian                                                     | automation berhenti; maintainer memutuskan                                                                                                                                                           |
 | Bot memicu dirinya sendiri                                                                                                  | guard penulis komentar pada setiap pemicu komentar                    | — (pencegahan)                                                                                                                                                                                       |
-| Issue mandek sebelum `ready` (pemilik label tak pernah dipanggil ulang, atau runnya mati) | jembatan triase (sweep per jam) + checkpoint hasil run di KV store | **otomatis**: `issue-triage-bridge.sh` men-dispatch `Triase issue` (SDLC 15) pada setiap aktivitas non-armada issue non-`ready`; run yang mati infrastruktur di-retry ke **issue yang sama** (checkpoint menyimpan nomor issue), dibatasi `ATTEMPT_MAX=3` (hitungan = field `attempt` di checkpoint) lalu dilaporkan `::warning::` — sisa ke maintainer. Batas itu memfinalkan **hanya slot run utama**; slot label/konflik yang tertunda tetap diproses, jadi label tak tertinggal salah. Sasaran dispatch manual deterministik: jembatan menulis `triage-target-<n>` + `dispatch_id`; runner (`main.py` di tarball) yang memegang `OPENHANDS_API_KEY` mengklaimnya atomik dengan `if_version` dan menambahkan blok `## Dispatch Target`; agent tidak membaca KV dan **fail closed** bila tidak ada target/payload. Klaim dilepas runner setelah percakapan (fallback TTL 1800 dtk); jembatan memverifikasi issue checkpoint memuat penanda triase dan me-retry run yang salah sasaran, dibatasi `ATTEMPT_MAX`. |
+| Issue mandek sebelum `ready` (pemilik label tak pernah dipanggil ulang, atau runnya mati) | jembatan triase (sweep per jam) + checkpoint hasil run di KV store | **otomatis**: `issue-triage-bridge.sh` men-dispatch `Triase issue` (SDLC 15) pada setiap aktivitas non-armada issue non-`ready`; run yang mati infrastruktur di-retry ke **issue yang sama** (checkpoint menyimpan nomor issue), dibatasi `ATTEMPT_MAX=3` (hitungan = field `attempt` di checkpoint) lalu dilaporkan `::warning::` — sisa ke maintainer. Batas itu memfinalkan **hanya slot run utama**; slot label/konflik yang tertunda tetap diproses, jadi label tak tertinggal salah. Sasaran dispatch manual deterministik: jembatan menulis `triage-target-<n>` + `dispatch_id`, lalu setelah `POST` memberi run id menulis mapping `triage-run-<run_id>`; runner (`main.py` di tarball) yang memegang `OPENHANDS_API_KEY` menunggu mapping run-nya sendiri, mengklaim target itu atomik dengan `if_version`, dan menambahkan blok `## Dispatch Target`; agent tidak membaca KV dan **fail closed** bila mapping/target/payload tidak ada. Klaim ditandai `completed_at` dengan CAS setelah percakapan (fallback TTL 1800 dtk), bukan dihapus; jembatan memverifikasi issue checkpoint memuat penanda triase dan me-retry run yang salah sasaran, dibatasi `ATTEMPT_MAX`. |
 
 **Target per-run, anti-loop, dan verifikasi deploy (2026-12-01).** `POST /dispatch`
 tidak punya request body, jadi nomor issue di body dispatch tidak sampai ke run.
 Jembatan menulis target eksplisit ke KV `triage-target-<n>` bersama `dispatch_id`
-sebelum dispatch. Runner automation (`main.py` di tarball, tempat
-`OPENHANDS_API_KEY` hidup) mengklaim satu target secara atomik dengan
-`if_version`, lalu menambahkan blok `## Dispatch Target` ke prompt sebelum agent
-dijalankan; agent sandbox tidak menerima kunci itu dan **tidak** boleh menebak
-bila blok target maupun payload native tidak ada (fail closed). Klaim dilepas
-runner setelah percakapan selesai; TTL 1800 detik menjadi jaring pengaman bila
-runner mati. Prompt SDLC 15 juga memeriksa ulang sebelum menulis agar dua run
+sebelum dispatch, lalu mapping `triage-run-<run_id>` setelah respons `POST`.
+Runner automation (`main.py` di tarball, tempat `OPENHANDS_API_KEY` hidup)
+menunggu mapping milik run-nya sendiri dan mengklaim target itu secara atomik
+dengan `if_version` (eligibilitas diperiksa lagi tepat sebelum CAS), lalu
+menambahkan blok `## Dispatch Target` ke prompt sebelum agent dijalankan; agent sandbox tidak menerima kunci itu dan **tidak** boleh menebak
+bila blok target maupun payload native tidak ada (fail closed). Klaim ditandai `completed_at`
+runner setelah percakapan selesai dengan `if_version` (generasi target baru
+tidak tersentuh); TTL 1800 detik menjadi jaring pengaman bila runner mati. Prompt SDLC 15 juga memeriksa ulang sebelum menulis agar dua run
 yang sempat tumpang tindih tidak menulis triase kedua. Jalur label, komentar,
 suntingan, dan sweep melewati dispatch bila issue itu sudah punya run
 `RUNNING`/`PENDING`; prompt SDLC 15 mencatat koreksi labelnya di
@@ -345,16 +346,21 @@ bila `$OPENHANDS_API_KEY` tidak tersedia di run, penjaga jembatan yang menahan).
 
 **Runbook target triase (#1199).** Bila sebuah issue tidak mendapat jawaban,
 periksa `triage-target-<n>` di KV: nilai harus memuat `issue`, `dispatch_id`,
-`at`, dan (bila sudah diklaim) `claimed_by`/`claimed_at`/`claimed_run_id`. Runner
-yang memegang `OPENHANDS_API_KEY` mengklaim target dan menulis blok
-`## Dispatch Target`; agent tidak boleh membaca KV sendiri. Klaim berumur lebih
-dari 1800 detik boleh diambil alih; key yang selesai dihapus runner. Untuk
-jawaban ganda, bandingkan `dispatch_id` di log jembatan dengan
+`at`, dan (bila sudah diklaim) `claimed_by`/`claimed_at`/`claimed_run_id`; bila
+sudah selesai ada `completed_at`/`completed_by`. Periksa juga mapping
+`triage-run-<run_id>`: nilai `target_key` harus menunjuk target dengan issue dan
+`dispatch_id` yang sama. Runner yang memegang `OPENHANDS_API_KEY` mengklaim
+target dari mapping run-nya dan menulis blok `## Dispatch Target`; agent tidak
+boleh membaca KV sendiri. Klaim berumur lebih dari 1800 detik boleh diambil
+alih; target selesai tetap disimpan sebagai `completed_at` (tidak dihapus) agar
+rilis run lama tidak menghapus target generasi baru. Daftar target dibaca
+dengan `limit`/`offset`; target lebih tua dari 7200 detik ditandai `expired_at`
+dengan CAS. Untuk jawaban ganda, bandingkan `dispatch_id` di log jembatan dengan
 `claimed_run_id` + issue di log runner, lalu periksa apakah jawaban triase kedua
 ditulis setelah jawaban pertama; prompt memeriksa ulang sebelum menulis, jadi
 kasus ini harusnya berhenti sebagai `sudah dijawab`. Untuk target mismatch,
-jangan menutup issue target: hapus key yang salah, biarkan sweep membuat target
-baru, dan jalankan ulang run yang gagal. Keputusan arsitektur: klaim dilakukan
+jangan menutup issue target: biarkan target kedaluwarsa/mapping baru dibuat
+sweep, lalu jalankan ulang run yang gagal. Keputusan arsitektur: klaim dilakukan
 di runner karena hanya proses itu yang memegang `OPENHANDS_API_KEY`; inferensi
 GitHub di sandbox agent dihapus agar tiga run serentak tidak memilih issue yang
 sama.

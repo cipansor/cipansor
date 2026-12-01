@@ -143,14 +143,20 @@ case "$url" in
     mkdir -p "$kvdir" 2>/dev/null || true
     case "$url" in
       *"/kv?"*|*"/kv")
-        pre=""
+        pre=""; limit=100; offset=0
         case "$url" in *prefix=*) pre="\${url#*prefix=}"; pre="\${pre%%&*}" ;; esac
-        keys=$(ls -1 "$kvdir" 2>/dev/null | grep -F "$pre" || true)
-        keys=$(printf '%s\n' "$keys" | grep . || true)
+        case "$url" in *limit=*) limit="\${url#*limit=}"; limit="\${limit%%&*}" ;; esac
+        case "$url" in *offset=*) offset="\${url#*offset=}"; offset="\${offset%%&*}" ;; esac
+        case "$limit" in '' | *[!0-9]*) limit=100 ;; esac
+        case "$offset" in '' | *[!0-9]*) offset=0 ;; esac
+        all=$(ls -1 "$kvdir" 2>/dev/null | grep -F "$pre" || true)
+        all=$(printf '%s\n' "$all" | grep . || true)
+        total=$(printf '%s\n' "$all" | grep -c . || true)
+        keys=$(printf '%s\n' "$all" | grep . | sed -n "$((offset + 1)),$((offset + limit))p" || true)
         cnt=$(printf '%s\n' "$keys" | grep -c . || true)
         json=$(printf '%s\n' "$keys" | grep . | jq -R . | jq -sc .)
         log "KV_LIST $url"
-        body=$(jq -nc --argjson k "$json" --argjson c "$cnt" '{keys:$k,count:$c,total:$c,limit:100,offset:0}') ;;
+        body=$(jq -nc --argjson k "$json" --argjson c "$cnt" --argjson t "$total" --argjson l "$limit" --argjson o "$offset" '{keys:$k,count:$c,total:$t,limit:$l,offset:$o}') ;;
       *)
         k=$(printf '%s' "$url" | sed -n 's#.*/kv/\\([^?]*\\).*#\\1#p')
         case "$method" in
@@ -2243,6 +2249,7 @@ describe('fleet contracts', () => {
 import io, tarfile
 main = b"""from finish_tool_hook import finish_tool_required_hook_config
 def _build_prompt():
+    prompt = "PROMPT"
     return prompt
 
 
@@ -2272,13 +2279,35 @@ with tarfile.open(fileobj=io.BytesIO(out), mode="r:gz") as t:
 assert names.count("main.py") == 1
 assert names.count("dispatch_target.py") == 1
 assert "from dispatch_target import" in main_out
-assert "claim_dispatch_target()" in main_out
+assert "claim_dispatch_target(wait_seconds=30)" in main_out
 assert "release_dispatch_target()" in main_out
+assert main_out.index("claim_dispatch_target") < main_out.index("return prompt")
+assert main_out.rindex("release_dispatch_target()") > main_out.index("conversation.close")
 assert main_out.count(m.TARGET_MAIN_MARKER) == 1
 assert "AUTOMATION_ID = \\"aid-1\\"" in module_out
 assert m.TARGET_AID_PLACEHOLDER not in module_out
 patched = m.patch_runner_main(main, "aid-1")
 assert m.patch_runner_main(patched, "aid-1") == patched
+legacy = patched.replace(m.TARGET_BUILD_BLOCK.encode(), m.TARGET_BUILD_BLOCK_LEGACY.encode())
+assert legacy != patched
+assert m.patch_runner_main(legacy, "aid-1") == patched
+members = {"main.py": patched, "dispatch_target.py": module_out.encode()}
+m.tarball_members = lambda aid: members
+assert m.tarball_has_target_patch("aid-1")
+members["dispatch_target.py"] = b"stale helper"
+assert not m.tarball_has_target_patch("aid-1")
+import tempfile, types
+with tempfile.TemporaryDirectory() as d:
+    open(d + "/prompt.txt", "w").write("PROMPT")
+    sys.modules["finish_tool_hook"] = types.SimpleNamespace(finish_tool_required_hook_config=lambda *a, **k: {})
+    sys.modules["dispatch_target"] = types.SimpleNamespace(
+        claim_dispatch_target=lambda **kw: {"issue": 7},
+        render_dispatch_target=lambda t: "TARGET:#7",
+        release_dispatch_target=lambda: None,
+    )
+    ns = {"__file__": d + "/main.py", "__name__": "runner_fixture"}
+    exec(compile(patched, d + "/main.py", "exec"), ns)
+    assert "TARGET:#7" in ns["_build_prompt"]()
 `);
     expect(`${r.stdout}${r.stderr}`).toBe('');
     expect(r.status).toBe(0);
@@ -2296,12 +2325,17 @@ assert m.patch_runner_main(patched, "aid-1") == patched
           'spec = importlib.util.spec_from_file_location("dt", sys.argv[1])',
           'dt = importlib.util.module_from_spec(spec)',
           'spec.loader.exec_module(dt)',
-          'store = {"triage-target-7": ({"issue": 7, "reason": "comment", "dispatch_id": "d1", "at": 1000}, 1)}',
+          'store = {',
+          '    "triage-target-7": ({"issue": 7, "reason": "comment", "dispatch_id": "d1", "at": 1000}, 1),',
+          '    "triage-run-r": ({"target_key": "triage-target-7", "issue": 7, "dispatch_id": "d1", "at": 1000}, 1),',
+          '}',
           'def fake(method, path, *, api_key, api_url=None, payload=None):',
           '    if method == "GET" and path.startswith("/kv?"):',
           '        return 200, {"keys": list(store)}',
           '    if method == "GET":',
           '        key = path.split("/kv/", 1)[1].split("?", 1)[0]',
+          '        if key not in store:',
+          '            return 404, {"detail": "key_not_found"}',
           '        value, version = store[key]',
           '        return 200, {"value": value, "version": version}',
           '    if method == "PUT":',
@@ -2335,8 +2369,9 @@ assert m.patch_runner_main(patched, "aid-1") == patched
           'except dt.TargetClaimError:',
           '    pass',
           'else:',
-          '    raise AssertionError("no target must fail closed")',
+          '    raise AssertionError("no mapping must fail closed")',
           'store["triage-target-9"] = ({"issue": 9, "reason": "sweep", "dispatch_id": "d9", "at": 1000}, 1)',
+          'store["triage-run-r9"] = ({"target_key": "triage-target-9", "issue": 9, "dispatch_id": "d9", "at": 1000}, 1)',
           'def conflict(method, path, *, api_key, api_url=None, payload=None):',
           '    if method == "PUT":',
           '        return 409, {"detail": "version_conflict"}',
@@ -2344,23 +2379,75 @@ assert m.patch_runner_main(patched, "aid-1") == patched
           'dt._request = conflict',
           'dt._CLAIM = None',
           'try:',
-          '    dt.claim_dispatch_target(event_payload={}, api_key="k", automation_id="a", run_id="r", now=1000)',
+          '    dt.claim_dispatch_target(event_payload={}, api_key="k", automation_id="a", run_id="r9", now=1000)',
           'except dt.TargetClaimError:',
           '    pass',
           'else:',
           '    raise AssertionError("a 409 claim must fail closed")',
           'store.pop("triage-target-9", None)',
+          'store.pop("triage-run-r9", None)',
           'store["triage-target-10"] = ({"issue": 10, "reason": "sweep", "dispatch_id": "d10", "at": 2000, "claimed_by": "old", "claimed_at": 2000}, 2)',
+          'store["triage-run-r10"] = ({"target_key": "triage-target-10", "issue": 10, "dispatch_id": "d10", "at": 2000}, 1)',
           'dt._request = fake',
           'dt._CLAIM = None',
-          'reclaimed = dt.claim_dispatch_target(event_payload={}, api_key="k", automation_id="a", run_id="r2", now=4000)',
+          'reclaimed = dt.claim_dispatch_target(event_payload={}, api_key="k", automation_id="a", run_id="r10", now=4000)',
           'assert reclaimed["issue"] == 10',
+          'dt.release_dispatch_target()',
+          // A newer dispatch overwrites the same per-issue key while the old run
+          // releases: release must not touch that newer generation.
+          'store["triage-target-12"] = ({"issue": 12, "reason": "sweep", "dispatch_id": "d12", "at": 4000}, 1)',
+          'store["triage-run-r12"] = ({"target_key": "triage-target-12", "issue": 12, "dispatch_id": "d12", "at": 4000}, 1)',
+          'dt._CLAIM = None',
+          'dt.claim_dispatch_target(event_payload={}, api_key="k", automation_id="a", run_id="r12", now=4000)',
+          'store["triage-target-12"] = ({"issue": 12, "reason": "sweep", "dispatch_id": "d12-new", "at": 4001}, 3)',
+          'dt.release_dispatch_target()',
+          'assert store["triage-target-12"][0]["dispatch_id"] == "d12-new"',
+          // Another runner claims between the mapping read and the target read:
+          // claim must fail, not overwrite the active claim.
+          'store["triage-target-11"] = ({"issue": 11, "reason": "sweep", "dispatch_id": "d11", "at": 4000}, 1)',
+          'store["triage-run-r11"] = ({"target_key": "triage-target-11", "issue": 11, "dispatch_id": "d11", "at": 4000}, 1)',
+          'def racing(method, path, *, api_key, api_url=None, payload=None):',
+          '    result = fake(method, path, api_key=api_key, api_url=api_url, payload=payload)',
+          '    if method == "GET" and path.startswith("/kv/triage-run-r11"):',
+          '        store["triage-target-11"] = ({"issue": 11, "reason": "sweep", "dispatch_id": "d11", "at": 4000, "claimed_by": "other", "claimed_at": 4000}, 2)',
+          '    return result',
+          'dt._request = racing',
+          'dt._CLAIM = None',
+          'try:',
+          '    dt.claim_dispatch_target(event_payload={}, api_key="k", automation_id="a", run_id="r11", now=4000)',
+          'except dt.TargetClaimError:',
+          '    pass',
+          'else:',
+          '    raise AssertionError("an active claim between reads must not be overwritten")',
+          // Pagination: the new key can be beyond the first 100 entries.
+          'def paged(method, path, *, api_key, api_url=None, payload=None):',
+          '    if method == "GET" and path.startswith("/kv?"):',
+          '        offset = int(path.split("offset=", 1)[1].split("&", 1)[0])',
+          '        keys = [f"triage-target-old-{i}" for i in range(100)] + ["triage-target-101"]',
+          '        return 200, {"keys": keys[offset:offset + 100], "total": 101}',
+          '    return fake(method, path, api_key=api_key, api_url=api_url, payload=payload)',
+          'dt._request = paged',
+          'assert "triage-target-101" in dt._target_keys("k", "a", None)',
+          'dt._request = fake',
+          'store["triage-target-old-99"] = ({"issue": 99, "reason": "sweep", "dispatch_id": "d99", "at": 1000}, 1)',
+          'dt._prune_expired_targets("k", "a", None, 10000)',
+          'assert store["triage-target-old-99"][0]["expired_at"] == 10000',
+          // Two dispatches are queued; each run must claim its own issue, even
+          // when the other target is older.
+          'store["triage-target-13"] = ({"issue": 13, "reason": "sweep", "dispatch_id": "d13", "at": 4000}, 1)',
+          'store["triage-target-14"] = ({"issue": 14, "reason": "sweep", "dispatch_id": "d14", "at": 4001}, 1)',
+          'store["triage-run-r13"] = ({"target_key": "triage-target-13", "issue": 13, "dispatch_id": "d13", "at": 4000}, 1)',
+          'store["triage-run-r14"] = ({"target_key": "triage-target-14", "issue": 14, "dispatch_id": "d14", "at": 4001}, 1)',
+          'dt._CLAIM = None',
+          'own = dt.claim_dispatch_target(event_payload={}, api_key="k", automation_id="a", run_id="r14", now=4000)',
+          'assert own["issue"] == 14',
+          'dt.release_dispatch_target()',
         ].join('\n'),
         module,
       ],
       { encoding: 'utf8' }
     );
-    expect(r.status).toBe(0);
+    expect(r.status, r.stderr).toBe(0);
     expect(r.stdout).toContain('[triage-target] claimed issue=#7');
     expect(r.stdout).toContain('[triage-target] released');
   });
@@ -3578,6 +3665,11 @@ describe('issue-triage-bridge.sh', () => {
     // checkpoint be matched; it must be present before the run starts.
     const target = kv['triage-target-818'] as { dispatch_id?: string };
     expect(target.dispatch_id).toMatch(/^[0-9]+-[0-9]+-[0-9]+$/);
+    expect(kv['triage-run-run-1']).toMatchObject({
+      target_key: 'triage-target-818',
+      issue: 818,
+      dispatch_id: target.dispatch_id,
+    });
   });
 
   it('does not dispatch a label while this issue already has a run in flight', () => {

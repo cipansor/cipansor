@@ -38,6 +38,7 @@ REQUIRED = {
         "tak ada target dispatch",
         "SEBELUM MENULIS",
         "dispatch_id",
+        "triage-run-",
         "Sertakan penanda tetap `<!-- sdlc:triase -->`",
         "ANTI-LOOP LABEL",
         "triage-gate-",
@@ -173,6 +174,7 @@ def self_test():
         "## Dispatch Target\n"
         "tak ada target dispatch\n"
         "SEBELUM MENULIS dispatch_id\n"
+        "triage-run-\n"
         "ANTI-LOOP LABEL triage-gate-\n"
     )
     listing = {"automations": [{"id": "self-test", "name": "SDLC 15 · Triase issue"}]}
