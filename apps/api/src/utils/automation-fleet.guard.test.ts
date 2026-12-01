@@ -2456,7 +2456,7 @@ with tempfile.TemporaryDirectory() as d:
           // even though release runs on the real wall clock.
           'store["triage-target-7"] = ({"issue": 7, "reason": "comment", "dispatch_id": "d1", "at": 1000}, 1)',
           'dt._CLAIM = {"key": "triage-target-7", "mapping_key": "triage-run-old", "issue": 7, "reason": "comment", "dispatch_id": "d1", "claimed_at": 1000, "claimed_run_id": "old", "claim_token": "old-token", "automation_id": "a", "api_url": None}',
-          'store["triage-target-7"] = ({"issue": 7, "reason": "relabel", "dispatch_id": "d-new", "at": 4001}, 2)',
+          'store["triage-target-7"] = ({"issue": 7, "reason": "relabel", "dispatch_id": "d-new", "at": 4001, "claimed_by": "old-token", "claimed_at": 1000}, 2)',
           'dt.release_dispatch_target()',
           'assert store["triage-target-7"][0]["dispatch_id"] == "d-new"',
           'assert "completed_at" not in store["triage-target-7"][0]',

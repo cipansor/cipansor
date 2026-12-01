@@ -366,6 +366,8 @@ def claim_dispatch_target(
         "claimed_run_id": run_id,
         "claim_version": version + 1,
         "claim_token": token,
+        "target_at": claimed.get("at"),
+        "target_dispatch_id": claimed.get("dispatch_id"),
         "automation_id": automation_id,
         "api_url": api_url,
     }
@@ -397,7 +399,12 @@ def release_dispatch_target() -> None:
         read = _read_key(claim["key"], api_key, automation_id, api_url)
         if read is not None:
             value, version = read
-            if value.get("claimed_by") == claim["claim_token"]:
+            same_generation = (
+                value.get("claimed_by") == claim["claim_token"]
+                and value.get("at") == claim.get("target_at")
+                and value.get("dispatch_id") == claim.get("target_dispatch_id")
+            )
+            if same_generation:
                 completed = dict(value)
                 completed.update(
                     {"completed_at": int(time.time()), "completed_by": claim["claim_token"]}
