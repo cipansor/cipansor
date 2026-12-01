@@ -241,18 +241,19 @@ dispatch() { # dispatch <number> <reason> <key>
   fi
   # `POST /dispatch` has no request body (the live API spec confirms it), so the
   # issue number in `body` below never reaches the run. Record the target in the
-  # KV store before dispatching: the triage owner reads `triage-target-<n>` and
-  # triages exactly that issue instead of guessing from GitHub state (#1191).
-  # The key is per-issue, so a later dispatch for the same issue overwrites it;
-  # the agent deletes it after a successful triage.
-  kv_put "triage-target-$n" "$(jq -nc --argjson issue "$n" \
-    --arg reason "$reason" --arg key "$key" \
-    '{issue: $issue, reason: $reason, key: $key, at: (now|floor)}')" \
-    || echo "::warning::could not record the dispatch target for #$n; the run may fall back to the SASARAN rule."
-  body=$(jq -n --arg source triage-bridge --argjson issue "$n" \
-    --arg reason "$reason" --arg key "$key" \
-    '{source: $source, issue: $issue, reason: $reason, key: $key}')
+  # KV store before dispatching; the runner (which holds OPENHANDS_API_KEY)
+  # claims it atomically and injects `## Dispatch Target` into the agent prompt.
+  # The key is per-issue, so a later dispatch for the same issue overwrites it.
+  # A failed claim must fail closed, never fall back to guessing (#1199).
   RUN_AT=$(date -u +%s)
+  dispatch_id="${RUN_AT}-$$-${n}"
+  kv_put "triage-target-$n" "$(jq -nc --argjson issue "$n" \
+    --arg reason "$reason" --arg key "$key" --arg dispatch_id "$dispatch_id" \
+    '{issue: $issue, reason: $reason, key: $key, dispatch_id: $dispatch_id, at: (now|floor)}')" \
+    || echo "::warning::could not record the dispatch target for #$n; the run must fail closed and the sweep will retry."
+  body=$(jq -n --arg source triage-bridge --argjson issue "$n" \
+    --arg reason "$reason" --arg key "$key" --arg dispatch_id "$dispatch_id" \
+    '{source: $source, issue: $issue, reason: $reason, key: $key, dispatch_id: $dispatch_id}')
   code=$("$CURL" -s -o /tmp/triage-bridge.out -w '%{http_code}' -X POST \
     "$API/$TRIAGE_ID/dispatch" \
     -H "Authorization: Bearer $OPENHANDS_API_KEY" \
@@ -273,7 +274,7 @@ dispatch() { # dispatch <number> <reason> <key>
         kv_del "triage-target-$n"
         return 1
       fi
-      echo "Dispatched the triage owner for #$n ($reason, HTTP $code, run $RUN_ID)."
+      echo "Dispatched the triage owner for #$n ($reason, HTTP $code, run $RUN_ID, dispatch $dispatch_id, target triage-target-$n)."
       ;;
     *) echo "::error::Dispatching the triage owner for #$n failed (HTTP $code)."; kv_del "triage-target-$n"; return 1 ;;
   esac
@@ -634,11 +635,10 @@ run_status() { # run_status <run-id>
 
 # Whether the issue already shows a triage answer. A completed run is only
 # trusted to have answered its checkpoint's issue when this holds (#877 review,
-# "issue asal terlantar setelah salah sasaran"): the dispatch names no issue
-# (`POST /dispatch` has no request body), so a run can triage a DIFFERENT issue
-# than the checkpoint's, and `COMPLETED` alone would then finalise a checkpoint
-# whose own issue was never answered — stranding it, because the sweep only
-# re-dispatches when the activity signal changes.
+# "issue asal terlantar setelah salah sasaran"): older runs predate the runner
+# target claim, and a target can be overwritten or expire, so `COMPLETED` alone
+# must not finalise a checkpoint whose own issue was never answered — stranding
+# it, because the sweep only re-dispatches when the activity signal changes.
 #
 # The triage owner writes only two things: the FINAL triage in the body under the
 # marker `<!-- sdlc:triase -->`, and a NON-FINAL triage as a comment. Every

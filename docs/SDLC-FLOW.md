@@ -325,20 +325,39 @@ repositori privat:
 | Situs menurun tanpa deploy                                                                                                  | Health check App Service + availability test                          | alert dari platform                                                                                                                                                                                  |
 | Anggaran terlampaui                                                                                                         | laporan pemakaian                                                     | automation berhenti; maintainer memutuskan                                                                                                                                                           |
 | Bot memicu dirinya sendiri                                                                                                  | guard penulis komentar pada setiap pemicu komentar                    | — (pencegahan)                                                                                                                                                                                       |
-| Issue mandek sebelum `ready` (pemilik label tak pernah dipanggil ulang, atau runnya mati)                                   | jembatan triase (sweep per jam) + checkpoint hasil run di KV store    | **otomatis**: `issue-triage-bridge.sh` men-dispatch `Triase issue` (SDLC 15) pada setiap aktivitas non-armada issue non-`ready`; run yang mati infrastruktur di-retry ke **issue yang sama** (checkpoint menyimpan nomor issue), dibatasi `ATTEMPT_MAX=3` (hitungan = field `attempt` di checkpoint) lalu dilaporkan `::warning::` — sisa ke maintainer. Batas itu memfinalkan **hanya slot run utama**; slot label/konflik yang tertunda tetap diproses, jadi label tak tertinggal salah. Sasaran dispatch manual deterministik (prompt SDLC 15 memuat aturan `SASARAN` saat payload kosong: kandidat `search/issues` ditelusuri ke halaman berikutnya, dan uji "belum dijawab" membandingkan aktivitas non-armada dengan respons armada lewat riwayat ber-pelaku — `issue.userContentEdits` untuk suntingan body, agar suntingan `<!-- sdlc:triase -->` milik bot sendiri tak terbaca sebagai aktivitas pelapor; `issue.createdAt` dihitung sebagai aktivitas non-armada agar issue baru tanpa komentar/suntingan tetap terpulihkan; dan suntingan body bot dihitung respons triase hanya bila ia mengubah baris **selain** pembuka basmalah **+ baris kosong pemisahnya**, dibaca dari baris yang benar-benar ditambah/dihapus dan dibandingkan dengan **node tepat sebelumnya** setelah body tiap suntingan **direkonstruksi** (hunk diterapkan berurutan dari jangkar body penuh; jangkar tanpa keadaan sebelum dinilai terpisah — bernilai bila ia mengubah isi triase (memperkenalkan penanda, atau mengubah ISI blok berpenanda-lama yang diperbarui di tempat), bukan sekadar keberadaan penanda, dan bukan 'bukan respons' karena baseline hunk tak lengkap; bukan `issue.body` untuk node terakhir, bukan melompat ke node body penuh terdekat), sehingga pembuka `basmalah` yang dikembalikan pada `issues.edited` tak menyaring suntingan pelapor dan respons triase terakhir tetap terhitung; termasuk pass `--recover-ready` yang menyasar issue `ready`; hanya komentar ber-penanda `<!-- sdlc:triase` yang dihitung respons triase, bukan komentar bot lain seperti pemberitahuan `label-guard`, agar penjaga yang berkomentar setelah pelapor tak menyaring balasan pelapor; dan sasaran juga mencakup kandidat yang **keadaan labelnya** menuntut rekonsiliasi — tanpa tipe, tanpa prioritas, atau lebih dari satu tipe — karena jalur label `on_label`/`--relabel`/`--type-conflict` mendispatch tanpa mengubah riwayat body/komentar; sebelum memfinalkan, jembatan memverifikasi issue checkpoint memuat penanda triase, dan bila tidak (run salah sasaran) ia me-retry run itu seperti gagal infra, dibatasi `ATTEMPT_MAX`) |
+| Issue mandek sebelum `ready` (pemilik label tak pernah dipanggil ulang, atau runnya mati) | jembatan triase (sweep per jam) + checkpoint hasil run di KV store | **otomatis**: `issue-triage-bridge.sh` men-dispatch `Triase issue` (SDLC 15) pada setiap aktivitas non-armada issue non-`ready`; run yang mati infrastruktur di-retry ke **issue yang sama** (checkpoint menyimpan nomor issue), dibatasi `ATTEMPT_MAX=3` (hitungan = field `attempt` di checkpoint) lalu dilaporkan `::warning::` — sisa ke maintainer. Batas itu memfinalkan **hanya slot run utama**; slot label/konflik yang tertunda tetap diproses, jadi label tak tertinggal salah. Sasaran dispatch manual deterministik: jembatan menulis `triage-target-<n>` + `dispatch_id`; runner (`main.py` di tarball) yang memegang `OPENHANDS_API_KEY` mengklaimnya atomik dengan `if_version` dan menambahkan blok `## Dispatch Target`; agent tidak membaca KV dan **fail closed** bila tidak ada target/payload. Klaim dilepas runner setelah percakapan (fallback TTL 1800 dtk); jembatan memverifikasi issue checkpoint memuat penanda triase dan me-retry run yang salah sasaran, dibatasi `ATTEMPT_MAX`. |
 
-**Target per-run, anti-loop, dan verifikasi deploy (2026-11-30).** `POST /dispatch`
+**Target per-run, anti-loop, dan verifikasi deploy (2026-12-01).** `POST /dispatch`
 tidak punya request body, jadi nomor issue di body dispatch tidak sampai ke run.
-Jembatan kini menulis target eksplisit ke KV `triage-target-<n>` sebelum
-dispatch; prompt SDLC 15 membacanya lebih dulu (sebelum inferensi `SASARAN`).
-Checkpoint `pending` menyimpan alasan di `extra.pending` (bukan kunci KV
-terpisah, agar satu fakta punya satu rumah): deferral `activity` pada issue
-`ready` difinalkan (bukan di-dispatch ulang), sedangkan deferral `label` tetap
-dipulihkan; mention `@cipansor-bot` tetap didispatch. Jalur label, komentar,
+Jembatan menulis target eksplisit ke KV `triage-target-<n>` bersama `dispatch_id`
+sebelum dispatch. Runner automation (`main.py` di tarball, tempat
+`OPENHANDS_API_KEY` hidup) mengklaim satu target secara atomik dengan
+`if_version`, lalu menambahkan blok `## Dispatch Target` ke prompt sebelum agent
+dijalankan; agent sandbox tidak menerima kunci itu dan **tidak** boleh menebak
+bila blok target maupun payload native tidak ada (fail closed). Klaim dilepas
+runner setelah percakapan selesai; TTL 1800 detik menjadi jaring pengaman bila
+runner mati. Prompt SDLC 15 juga memeriksa ulang sebelum menulis agar dua run
+yang sempat tumpang tindih tidak menulis triase kedua. Jalur label, komentar,
 suntingan, dan sweep melewati dispatch bila issue itu sudah punya run
 `RUNNING`/`PENDING`; prompt SDLC 15 mencatat koreksi labelnya di
 `triage-gate-<n>` agar label bot sendiri tidak memicu triase ulang (best-effort:
 bila `$OPENHANDS_API_KEY` tidak tersedia di run, penjaga jembatan yang menahan).
+
+**Runbook target triase (#1199).** Bila sebuah issue tidak mendapat jawaban,
+periksa `triage-target-<n>` di KV: nilai harus memuat `issue`, `dispatch_id`,
+`at`, dan (bila sudah diklaim) `claimed_by`/`claimed_at`/`claimed_run_id`. Runner
+yang memegang `OPENHANDS_API_KEY` mengklaim target dan menulis blok
+`## Dispatch Target`; agent tidak boleh membaca KV sendiri. Klaim berumur lebih
+dari 1800 detik boleh diambil alih; key yang selesai dihapus runner. Untuk
+jawaban ganda, bandingkan `dispatch_id` di log jembatan dengan
+`claimed_run_id` + issue di log runner, lalu periksa apakah jawaban triase kedua
+ditulis setelah jawaban pertama; prompt memeriksa ulang sebelum menulis, jadi
+kasus ini harusnya berhenti sebagai `sudah dijawab`. Untuk target mismatch,
+jangan menutup issue target: hapus key yang salah, biarkan sweep membuat target
+baru, dan jalankan ulang run yang gagal. Keputusan arsitektur: klaim dilakukan
+di runner karena hanya proses itu yang memegang `OPENHANDS_API_KEY`; inferensi
+GitHub di sandbox agent dihapus agar tiga run serentak tidak memilih issue yang
+sama.
 
 **Triase ganda `issues.opened` (#1195).** Trigger native automation memulai run
 pertama tanpa checkpoint jembatan, sehingga sweep per jam bisa men-dispatch run

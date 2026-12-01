@@ -1941,6 +1941,23 @@ ${ARABIC}
 });
 
 describe('fleet contracts', () => {
+  const hasPy = spawnSync('python3', ['--version']).status === 0;
+  const py = (code: string) =>
+    spawnSync(
+      'python3',
+      [
+        '-c',
+        [
+          'import importlib.util, json, sys',
+          'spec = importlib.util.spec_from_file_location("d", sys.argv[1])',
+          'm = importlib.util.module_from_spec(spec)',
+          'spec.loader.exec_module(m)',
+          code,
+        ].join('\n'),
+        DEPLOY,
+      ],
+      { encoding: 'utf8' }
+    );
   const read = (p: string) => readFileSync(p, 'utf8');
 
   it('gets the basmalah into every main description, by template or workflow', () => {
@@ -2193,21 +2210,158 @@ describe('fleet contracts', () => {
     expect(flow).toContain('`ready`');
   });
 
-  it('gives the triage owner a per-run target mailbox and an anti-loop label gate', () => {
-    // `POST /dispatch` has no request body, so the bridge records the target in
-    // KV (`triage-target-<n>`) and the triage owner reads it first (#1191). The
-    // agent also records its own label correction in `triage-gate-<n>` so its
-    // own `labeled` event does not wake a second run (#1193).
+  it('gives the triage owner a runner-claimed target and an anti-loop label gate', () => {
+    // #1199: `POST /dispatch` has no request body, but the agent sandbox does
+    // not inherit `OPENHANDS_API_KEY`, so it cannot read the KV mailbox. The
+    // bridge records the target, the runner claims it atomically, and the
+    // runner injects `## Dispatch Target`; the agent must fail closed otherwise.
     const script = read(join(REPO_ROOT, 'scripts', 'deploy-sdlc-agents.py'));
     const start = script.indexOf('"SDLC 15"');
     const end = script.indexOf('"SDLC 14"', start);
     const prompt = script.slice(start, end);
-    expect(prompt).toContain('triage-target-');
-    expect(prompt).toContain('claimed_by');
-    expect(prompt).toContain('claimed_at');
-    expect(prompt).toContain('if_version');
+    expect(prompt).toContain('SASARAN (WAJIB — TARGET EKSPLISIT)');
+    expect(prompt).toContain('## Dispatch Target');
+    expect(prompt).toContain('tak ada target dispatch');
+    expect(prompt).toContain('SEBELUM MENULIS');
+    expect(prompt).toContain('dispatch_id');
     expect(prompt).toContain('ANTI-LOOP LABEL');
     expect(prompt).toContain('triage-gate-');
+    expect(prompt).toContain('klaim dilakukan proses runner');
+    expect(prompt).not.toContain('-f page=2');
+    expect(prompt).not.toContain('TIDAK mewarisi `$AUTOMATION_*`');
+    // The runner patch is code in the deploy script, not a live tarball edit.
+    expect(script).toContain('TARGET_MODULE_NAME');
+    expect(script).toContain('patch_runner_main');
+    expect(script).toContain('release_dispatch_target');
+  });
+
+  it.skipIf(!hasPy)('patches the triage runner with an idempotent target claim', () => {
+    // #1199: the runner holds the API key and must claim the KV target before
+    // the prompt. The patch is code in the deploy script, tested against a
+    // fixture tarball, so a PR never uploads or deploys a tarball live.
+    const r = py(`
+import io, tarfile
+main = b"""from finish_tool_hook import finish_tool_required_hook_config
+def _build_prompt():
+    return prompt
+
+
+def _build_title():
+    return None
+
+def main():
+    try:
+        conversation = object()
+        conversation.close()
+    finally:
+        pass
+"""
+raw = io.BytesIO()
+with tarfile.open(fileobj=raw, mode="w:gz") as t:
+    for name, data in (("main.py", main), ("prompt.txt", b"PROMPT")):
+        info = tarfile.TarInfo(name)
+        info.size = len(data)
+        t.addfile(info, io.BytesIO(data))
+blob = raw.getvalue()
+m.req = lambda method, path, data=None, raw=False: blob if raw else {}
+out = m.patch_tarball("aid-1", "PROMPT", target_claim=True)
+with tarfile.open(fileobj=io.BytesIO(out), mode="r:gz") as t:
+    names = t.getnames()
+    main_out = t.extractfile("main.py").read().decode()
+    module_out = t.extractfile("dispatch_target.py").read().decode()
+assert names.count("main.py") == 1
+assert names.count("dispatch_target.py") == 1
+assert "from dispatch_target import" in main_out
+assert "claim_dispatch_target()" in main_out
+assert "release_dispatch_target()" in main_out
+assert main_out.count(m.TARGET_MAIN_MARKER) == 1
+assert "AUTOMATION_ID = \\"aid-1\\"" in module_out
+assert m.TARGET_AID_PLACEHOLDER not in module_out
+patched = m.patch_runner_main(main, "aid-1")
+assert m.patch_runner_main(patched, "aid-1") == patched
+`);
+    expect(`${r.stdout}${r.stderr}`).toBe('');
+    expect(r.status).toBe(0);
+  });
+
+  it.skipIf(!hasPy)('claims one target atomically and fails closed without one', () => {
+    const module = join(REPO_ROOT, 'scripts', 'automation_dispatch_target.py');
+    const r = spawnSync(
+      'python3',
+      [
+        '-c',
+        [
+          'import importlib.util, sys',
+          'spec = importlib.util.spec_from_file_location("dt", sys.argv[1])',
+          'dt = importlib.util.module_from_spec(spec)',
+          'spec.loader.exec_module(dt)',
+          'store = {"triage-target-7": ({"issue": 7, "reason": "comment", "dispatch_id": "d1", "at": 1000}, 1)}',
+          'def fake(method, path, *, api_key, api_url=None, payload=None):',
+          '    if method == "GET" and path.startswith("/kv?"):',
+          '        return 200, {"keys": list(store)}',
+          '    if method == "GET":',
+          '        key = path.split("/kv/", 1)[1].split("?", 1)[0]',
+          '        value, version = store[key]',
+          '        return 200, {"value": value, "version": version}',
+          '    if method == "PUT":',
+          '        key = path.split("/kv/", 1)[1].split("?", 1)[0]',
+          '        value, version = store[key]',
+          '        store[key] = (payload, version + 1)',
+          '        return 200, {}',
+          '    if method == "DELETE":',
+          '        key = path.split("/kv/", 1)[1].split("?", 1)[0]',
+          '        store.pop(key, None)',
+          '        return 200, {}',
+          '    raise AssertionError((method, path))',
+          'dt._request = fake',
+          'dt._CLAIM = None',
+          'claimed = dt.claim_dispatch_target(event_payload={}, api_key="k", automation_id="a", run_id="r", now=1000)',
+          'assert claimed["issue"] == 7',
+          'assert claimed["dispatch_id"] == "d1"',
+          'assert len(store["triage-target-7"][0]["claimed_by"]) == 16',
+          'dt._CLAIM = None',
+          'try:',
+          '    dt.claim_dispatch_target(event_payload={}, api_key="k", automation_id="a", run_id="r", now=1000)',
+          'except dt.TargetClaimError:',
+          '    pass',
+          'else:',
+          '    raise AssertionError("a second claim at the same time must fail")',
+          'assert dt.claim_dispatch_target(event_payload={"event": {"issue": {"number": 5}}}, api_key="k", automation_id="a", now=1000) is None',
+          'dt._CLAIM = None',
+          'store.clear()',
+          'try:',
+          '    dt.claim_dispatch_target(event_payload={}, api_key="k", automation_id="a", run_id="r", now=1000)',
+          'except dt.TargetClaimError:',
+          '    pass',
+          'else:',
+          '    raise AssertionError("no target must fail closed")',
+          'store["triage-target-9"] = ({"issue": 9, "reason": "sweep", "dispatch_id": "d9", "at": 1000}, 1)',
+          'def conflict(method, path, *, api_key, api_url=None, payload=None):',
+          '    if method == "PUT":',
+          '        return 409, {"detail": "version_conflict"}',
+          '    return fake(method, path, api_key=api_key, api_url=api_url, payload=payload)',
+          'dt._request = conflict',
+          'dt._CLAIM = None',
+          'try:',
+          '    dt.claim_dispatch_target(event_payload={}, api_key="k", automation_id="a", run_id="r", now=1000)',
+          'except dt.TargetClaimError:',
+          '    pass',
+          'else:',
+          '    raise AssertionError("a 409 claim must fail closed")',
+          'store.pop("triage-target-9", None)',
+          'store["triage-target-10"] = ({"issue": 10, "reason": "sweep", "dispatch_id": "d10", "at": 2000, "claimed_by": "old", "claimed_at": 2000}, 2)',
+          'dt._request = fake',
+          'dt._CLAIM = None',
+          'reclaimed = dt.claim_dispatch_target(event_payload={}, api_key="k", automation_id="a", run_id="r2", now=4000)',
+          'assert reclaimed["issue"] == 10',
+        ].join('\n'),
+        module,
+      ],
+      { encoding: 'utf8' }
+    );
+    expect(r.status).toBe(0);
+    expect(r.stdout).toContain('[triage-target] claimed issue=#7');
+    expect(r.stdout).toContain('[triage-target] released');
   });
 
   it('fails the verifier when the API prompt matches but the tarball prompt is stale', () => {
@@ -2620,7 +2774,7 @@ describe('deploy-sdlc-agents.py', () => {
             '    calls.append([method, path, body])',
             '    return {}',
             'm.req = fake_req',
-            'm.patch_tarball = lambda aid, new: calls.append(["TARBALL", aid, None]) or b""',
+            'm.patch_tarball = lambda aid, new, **kwargs: calls.append(["TARBALL", aid, None]) or b""',
             'm.upload = lambda blob, label: {"tarball_path": "t"}',
             'm.time.sleep = lambda s: None',
             'm.new_prompt = lambda name, base: (calls.append(["NEW_PROMPT", name, None]) or "new")',
@@ -2984,7 +3138,7 @@ describe('deploy-sdlc-agents.py', () => {
       '            "prompt": "Header tanpa ekor", "timeout": 900, "trigger": {}}]}',
       '    return {}',
       'm.req = fake_req',
-      'm.patch_tarball = lambda aid, prompt: b""',
+      'm.patch_tarball = lambda aid, prompt, **kwargs: b""',
       'm.upload = lambda blob, name: {"tarball_path": "x"}',
       'code = 0',
       'try:',
@@ -3224,163 +3378,35 @@ describe('deploy-sdlc-agents.py', () => {
     expect(out).toMatch(/Jangan pernah melewati 30 perintah/);
   });
 
-  it.skipIf(!hasPy)('gives the triage owner a target rule for a payload-less dispatch', () => {
-    // #877: the bridge dispatches SDLC 15 with `POST /dispatch`, which carries
-    // no body, so the run cannot know which issue it was started for — and one
-    // sweep may dispatch several issues at once. Without a target rule the run
-    // either guesses or triages the wrong issue. SDLC 18 already had one; SDLC
-    // 15 must too.
-    const out = newPrompt(
-      'SDLC 15',
-      `Header\n\n${FOOTER}\n\nPERILAKU SASARAN (level agentic)\nOLD`
-    );
-    expect(out).toContain('SASARAN (WAJIB saat payload kosong)');
-    // It finds the target from GitHub state — the freshest issue whose
-    // non-fleet activity is unanswered — never from an env var: the automation
-    // process holds `$AUTOMATION_*`, but the agent's terminal does not inherit
-    // them (OpenHands preset), so a KV read would never resolve.
-    expect(out).toContain('TIDAK mewarisi `$AUTOMATION_*`');
-    expect(out).not.toContain('triage-run-');
-    // #877 review, "pemulihan issue ready tidak menemukan sasaran": the
-    // `--recover-ready` pass re-dispatches a `ready` issue, so the candidate
-    // search must NOT carry `-label:ready` — that exclusion hid the very issue
-    // being recovered. And the "unanswered" test must not rely on the last
-    // comment's author alone: a reporter who edits the description leaves the
-    // last comment as the bot's, so the body edit must be compared too
-    // ("suntingan issue terlewat setelah komentar bot").
-    expect(out).not.toContain('is:issue is:open -label:ready');
-    expect(out).toContain('`--recover-ready`');
-    // #877 review, "suntingan body bot terbaca sebagai aktivitas pelapor": the
-    // signal must not be `issue.updated_at` alone. Finalising a triage edits the
-    // body (the `<!-- sdlc:triase -->` block) and moves that timestamp, so the
-    // old rule counted the bot's own edit as an unanswered reporter edit and
-    // re-dispatched forever. The rule now compares non-fleet activity against
-    // triage responses using actor-aware history — `userContentEdits` (whose
-    // `editor.login` says who edited the body).
-    expect(out).toContain('userContentEdits');
-    expect(out).toContain('editor.login');
-    expect(out).toMatch(/aktivitas non-armada/);
-    // #877 review round 3, "issue baru tanpa komentar terlewat triase": a
-    // brand-new issue the `issues.opened` run failed to answer has no comments
-    // and no edits, so neither history holds the reporter's act. Creation itself
-    // must count as non-fleet activity (`issue.createdAt`), or the recovery run
-    // reports "tak ada sasaran" and the checkpoint finalises untriaged.
-    expect(out).toContain('issue.createdAt');
-    expect(out).toMatch(/pembuatan issue itu sendiri/);
-    // #877 review round 3, "suntingan basmalah menutupi komentar pelapor": the
-    // `basmalah` workflow prepends to the body as `cipansor-bot`, but that is
-    // not a triage answer.
-    expect(out).toMatch(/basmalah/);
-    // #877 review round 5, "suntingan basmalah menyembunyikan aktivitas
-    // pelapor": classifying every historical bot edit by whether the CURRENT
-    // body carries the marker is wrong — on an already-triaged issue, a basmalah
-    // re-prepend (basmalah.yml fires on `issues.edited`, after the reporter's
-    // edit) would count as a triage response and mask the reporter.
-    // #877 review round 6, "pembuka basmalah menutupi suntingan pelapor": the
-    // round-5 wording told the agent to compare two `diff` values as body
-    // snapshots, but `diff` is a change representation whose shape is not
-    // promised — the reporter's remove-patch and the bot's re-add-patch differ,
-    // so that comparison wrongly read the re-add as a response. The rule now
-    // reads the LINES ACTUALLY ADDED/REMOVED and ignores the basmalah opening as
-    // noise: an edit is a triage response iff it changed a line other than the
-    // opening. That is correct whether `diff` is a snapshot or a hunk, and it
-    // still recognises a triage-block update whose hunk omits the marker.
-    // #877 review round 7, "pemisah basmalah menutupi suntingan pelapor":
-    // `basmalah.sh` writes `ARABIC\n\n$FRESH`, so the bot adds the opening AND a
-    // blank separator line; excluding only the opening line would see the blank
-    // as "another change". The rule now discards the opening with its separator.
-    // #877 review round 8, "triase terakhir terbaca belum dijawab": using
-    // `issue.body` as the "before" state of the last node is wrong — for the
-    // last edit, `issue.body` is the body AFTER it, so comparing to it hides the
-    // last triage response. The rule now compares against the previous NODE.
-    // #877 review round 9, "pembanding riwayat bergantung pada format diff": the
-    // previous node is only a valid "before body" if it is a FULL body; GitHub
-    // can mix hunk and full-body formats in one history, so the rule must not
-    // assume the comparator's shape.
-    // #877 review round 10, "suntingan pelapor dianggap respons triase": when the
-    // reporter's `diff` is a hunk, using the nearest OLDER full-body node as the
-    // comparator folds the reporter's intermediate changes into the bot's edit,
-    // so the bot's basmalah edit looks like it changed the triage content. The
-    // rule now reconstructs the body for every edit (anchor at the earliest
-    // full-body node, then apply each node's hunk in order) and compares each bot
-    // edit against its IMMEDIATELY preceding state — never skipping nodes.
-    // #877 review round 11, "respons triase pertama tidak terhitung": the anchor
-    // node has no "before" state, so round-10's conservative "not a response" is
-    // wrong when the bot's first body edit IS the triage write (a form issue whose
-    // body already has the basmalah). The rule now scores the anchor separately.
-    // #877 review round 12, "pemulihan basmalah menutupi suntingan pelapor": the
-    // anchor's mere POSSESSION of the `<!-- sdlc:triase -->` block is not enough —
-    // a `basmalah` re-prepend anchor copies the old body (and its old triage block),
-    // so scoring it a response hides the earlier reporter hunk. The rule now keys
-    // on whether the anchor INTRODUCED the marker.
-    // #877 review round 13, "respons triase pertama luput setelah hunk": round-12's
-    // "unprovable → not a response" branch dropped a genuine FIRST triage write when
-    // a pre-anchor hunk exists but cannot prove the marker was absent. The marker is
-    // only ever written by a triage edit (never in a creation body), so its absence
-    // from every older node's `diff` PROVES the anchor introduced it; page the full
-    // history; an indeterminate state must not mean "unanswered".
-    // #877 review round 14, "pembaruan triase terakhir terhitung belum dijawab": a
-    // marker-bearing anchor after an OLD marker is not automatically "not a response"
-    // — the final-triage rule UPDATES the block in place (marker unchanged), so the
-    // anchor may be a summary update after a reporter reply. The rule now compares
-    // the block CONTENT (below the marker) at the state before the anchor vs the
-    // anchor: changed = response; unchanged (a basmalah restore) = not.
-    expect(out).toMatch(/mengubah isi triase/);
-    expect(out).toMatch(/BUKAN respons triase/);
-    expect(out).toMatch(/baris yang benar-benar ditambah\/dihapus/);
-    expect(out).toMatch(/kebisingan/);
-    expect(out).toMatch(/dua `?diff`? sebagai dua snapshot body/);
-    expect(out).toMatch(/pembuka DAN baris kosong pemisah/);
-    expect(out).toMatch(/baris kosong di sekitarnya/);
-    expect(out).toMatch(/JANGAN memakai `issue\.body` sebagai keadaan sebelum/);
-    expect(out).toMatch(/rekonstruksi body tiap suntingan/);
-    expect(out).toMatch(/JANGAN melompati suntingan di antaranya/);
-    expect(out).toMatch(/node tepat sebelumnya/);
-    expect(out).toMatch(/Node jangkar \(body penuh terawal di jendela\) tak punya keadaan sebelum/);
-    expect(out).toMatch(/Hunk yang lebih tua dari jangkar juga tak punya baseline/);
-    expect(out).toMatch(/keberadaan blok `<!-- sdlc:triase -->` saja TIDAK cukup/);
-    expect(out).toMatch(/memperkenalkan\*\* blok itu/);
-    expect(out).toMatch(/bandingkan \*\*isi blok triase\*\*/);
-    expect(out).toMatch(/pengembalian pembuka/);
-    expect(out).toMatch(/Jangan menyimpulkan "bukan respons" karena pembanding tak lengkap/);
-    expect(out).toMatch(/jangan re-dispatch issue itu/);
-    // #877 review, "pemberitahuan label menutupi balasan pelapor": a label-guard
-    // (or other bot) comment posted as `cipansor-bot` is not a triage answer.
-    // A triage comment counts by its marker OR its contract heading, or a guard
-    // notice after the reporter would filter the reporter's unanswered reply.
-    expect(out).toMatch(/ber-penanda\*\* `<!-- sdlc:triase`/);
-    expect(out).toMatch(/membuka dengan judul kontrak `## Triase`/);
-    expect(out).toMatch(/label-guard/);
-    // #877 review, "triase nonfinal sah memicu retry palsu": the writing
-    // contract once asked only for a `## Triase` comment, so a comment written
-    // under it carries no marker. Requiring the marker alone rejected it and
-    // retried a finished run, so the rule accepts BOTH shapes — and the writing
-    // contract now requires the marker, so the ambiguity cannot recur.
-    expect(out).toMatch(/judul kontrak `## Triase`/);
-    expect(out).toMatch(/berjudul `## Triase`/);
-    // #877 review, "perubahan label gagal menemukan sasaran triase": a label
-    // change does not move the comment/body history, so the target rule must
-    // also select a candidate whose label STATE needs reconciliation (no type,
-    // no priority, or a type conflict) even when no comment or body edit exists.
-    expect(out).toMatch(/menuntut rekonsiliasi/);
-    expect(out).toMatch(/lebih dari satu tipe/);
-    expect(out).toMatch(/tanpa tipe/);
-    expect(out).toContain('editor{login} diff');
-    expect(out).not.toMatch(/body-nya memuat penanda/);
-    expect(out).not.toMatch(/buang pembuka basmalah/);
-    expect(out).not.toMatch(/node terdekat sebelumnya yang berupa body penuh/);
-    // #877 review, "pemulihan issue ready di luar halaman pertama": the
-    // candidate list must be paged past the first 50 issues — a recovery target
-    // can be older than the newest page, and stopping there would report
-    // "tak ada sasaran" while the target exists.
-    expect(out).toContain('-f page=2');
-    // One target only, and the choice is written before any investigation. The
-    // residual limit (the dispatch names no issue, so two simultaneous candidates
-    // are only tie-broken by "newest") is stated rather than hidden.
-    expect(out).toMatch(/jangan men-triase lebih dari satu issue/);
-    expect(out).toContain('BATAS SASARAN');
-    expect(out).toContain('tak ada sasaran');
-  });
+  it.skipIf(!hasPy)(
+    'gives the triage owner an explicit runner target and a fail-closed rule',
+    () => {
+      // #1199 root cause: the agent cannot read the KV mailbox (no API key), and
+      // the old fallback picked the newest unanswered issue. Three concurrent runs
+      // then triaged the same issue. The prompt must use the runner-injected block
+      // or the native event payload, and must stop rather than guess.
+      const out = newPrompt(
+        'SDLC 15',
+        `Header\n\n${FOOTER}\n\nPERILAKU SASARAN (level agentic)\nOLD`
+      );
+      expect(out).toContain('SASARAN (WAJIB — TARGET EKSPLISIT)');
+      expect(out).toContain('## Dispatch Target');
+      expect(out).toContain('tak ada target dispatch');
+      expect(out).toMatch(/jangan menebak/i);
+      expect(out).toMatch(/jangan men-triase lebih dari satu issue/i);
+      expect(out).toContain('klaim dilakukan proses runner');
+      expect(out).toContain('BATAS SASARAN');
+      expect(out).toContain('dispatch_id');
+      // The old GitHub candidate search is gone: it is the source of the shared
+      // newest-issue choice when three payload-less runs start together.
+      expect(out).not.toContain('-f page=2');
+      expect(out).not.toContain('Ini hanya inferensi cadangan');
+      expect(out).not.toContain('TIDAK mewarisi `$AUTOMATION_*`');
+      // Pre-write recheck is the second line of defence if two runs ever overlap.
+      expect(out).toContain('SEBELUM MENULIS');
+      expect(out).toMatch(/sudah dijawab/);
+    }
+  );
 
   it.skipIf(!hasPy)('forbids the review gate from calling its verdict the final word', () => {
     // The owner asked (2026-11-12, on PR #1033): the gate's verdict is a
@@ -3547,6 +3573,9 @@ describe('issue-triage-bridge.sh', () => {
       labeledEvent('cipansor-bot', 'bug')
     );
     expect(kv['triage-target-818']).toMatchObject({ issue: 818, reason: 'labeled' });
+    // #1199: the dispatch id is what lets the runner's claim and the bridge's
+    // checkpoint be matched; it must be present before the run starts.
+    expect(kv['triage-target-818'].dispatch_id).toMatch(/^[0-9]+-[0-9]+-[0-9]+$/);
   });
 
   it('does not dispatch a label while this issue already has a run in flight', () => {
