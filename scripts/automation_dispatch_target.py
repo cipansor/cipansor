@@ -81,7 +81,7 @@ def _request(
         except json.JSONDecodeError:
             body = {}
         return exc.code, body
-    except urllib.error.URLError as exc:
+    except (urllib.error.URLError, TimeoutError, OSError) as exc:
         raise TargetClaimError(f"target store unreachable: {exc}") from exc
 
 
@@ -418,8 +418,13 @@ def release_dispatch_target() -> None:
     except Exception:
         pass
     try:
-        _prune_expired_targets(api_key, automation_id, api_url, int(time.time()))
-    except TargetClaimError:
+        # Use the claim time, not the wall clock: a replacement target written
+        # after this claim must not look stale just because release runs later.
+        prune_now = int(claim.get("claimed_at") or time.time())
+        _prune_expired_targets(api_key, automation_id, api_url, prune_now)
+    except Exception:
+        # Cleanup is best effort; it must never turn a successful triage into a
+        # failed run when KV is slow or times out.
         pass
 
 

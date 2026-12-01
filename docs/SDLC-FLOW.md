@@ -353,7 +353,8 @@ sudah selesai ada `completed_at`/`completed_by`. Periksa juga mapping
 target dari mapping run-nya dan menulis blok `## Dispatch Target`; agent tidak
 boleh membaca KV sendiri. Klaim berumur lebih dari 1800 detik boleh diambil
 alih; target selesai tetap disimpan sebagai `completed_at` (tidak dihapus) agar
-rilis run lama tidak menghapus target generasi baru. Daftar target dibaca
+rilis run lama tidak menghapus target generasi baru; rilis bersifat best-effort
+(timeout KV tidak menggagalkan triase yang sudah terbit). Daftar target dibaca
 dengan `limit`/`offset`; setelah percakapan, runner memindai maksimal 25 key
 per run dari kursor `triage-prune-cursor` dan menandai target lebih tua dari
 7200 detik dengan `expired_at` (CAS), sehingga awalan key yang selesai tidak
