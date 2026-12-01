@@ -437,6 +437,7 @@ def release_dispatch_target() -> None:
         if mapping_key:
             _delete_key(mapping_key, api_key, automation_id, api_url)
     except Exception:
+        # The mapping is unique to this run; failing to delete it is harmless.
         pass
     try:
         prune_now = int(time.time())
