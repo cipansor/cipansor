@@ -37,6 +37,7 @@ permissions:
 
 # pnpm 12 no longer reads `pnpm.overrides` from package.json; they live here.
 overrides:
+  cross-spawn: 7.1.2
   qs: ^6.16.0
   '@types/express-serve-static-core': 5.1.0
   '@babel/core': '>=7.29.1'
