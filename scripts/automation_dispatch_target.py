@@ -35,6 +35,7 @@ RUN_PREFIX = "triage-run-"
 LIST_PAGE_SIZE = 100
 LIST_MAX_PAGES = 100
 PRUNE_MAX_KEYS = 25
+PRUNE_CURSOR_KEY = "triage-prune-cursor"
 _CLAIM: dict[str, Any] | None = None
 _ATEXIT_REGISTERED = False
 
@@ -165,10 +166,28 @@ def _target_keys(api_key: str, automation_id: str, api_url: str | None) -> list[
 def _prune_expired_targets(
     api_key: str, automation_id: str, api_url: str | None, now: int
 ) -> None:
-    """Retire stale targets with a CAS write; never delete a newer generation."""
-    for index, key in enumerate(_target_keys(api_key, automation_id, api_url)):
-        if index >= PRUNE_MAX_KEYS:
+    """Retire stale targets with a CAS write; never delete a newer generation.
+
+    A persisted cursor keeps the bounded scan moving past completed entries, so
+    a stable prefix cannot starve stale targets later in the list.
+    """
+    keys = _target_keys(api_key, automation_id, api_url)
+    if not keys:
+        return
+    cursor_read = _read_key(PRUNE_CURSOR_KEY, api_key, automation_id, api_url)
+    after = ""
+    if cursor_read is not None:
+        after = str(cursor_read[0].get("after") or "")
+    start = keys.index(after) + 1 if after in keys else 0
+    if start >= len(keys):
+        start = 0
+    last = ""
+    scanned = 0
+    for key in keys[start:]:
+        if scanned >= PRUNE_MAX_KEYS:
             break
+        last = key
+        scanned += 1
         try:
             read = _read_key(key, api_key, automation_id, api_url)
             if read is None:
@@ -181,6 +200,20 @@ def _prune_expired_targets(
             _write_key(key, retired, version, api_key, automation_id, api_url)
         except TargetClaimError:
             continue
+    if last:
+        cursor = {"after": last, "at": now}
+        if cursor_read is not None:
+            _write_key(
+                PRUNE_CURSOR_KEY, cursor, cursor_read[1], api_key, automation_id, api_url
+            )
+        else:
+            _request(
+                "PUT",
+                f"/kv/{PRUNE_CURSOR_KEY}?automation_id={urllib.parse.quote(automation_id)}",
+                api_key=api_key,
+                api_url=api_url,
+                payload=cursor,
+            )
 
 
 def _read_key(
@@ -273,10 +306,6 @@ def claim_dispatch_target(
         )
     automation_id = automation_id or AUTOMATION_ID
     now = int(time.time()) if now is None else now
-    try:
-        _prune_expired_targets(api_key, automation_id, api_url, now)
-    except TargetClaimError:
-        pass
     deadline = now + max(0, wait_seconds)
     mapping_key = _mapping_key(run_id)
 
@@ -387,6 +416,10 @@ def release_dispatch_target() -> None:
         if mapping_key:
             _delete_key(mapping_key, api_key, automation_id, api_url)
     except Exception:
+        pass
+    try:
+        _prune_expired_targets(api_key, automation_id, api_url, int(time.time()))
+    except TargetClaimError:
         pass
 
 

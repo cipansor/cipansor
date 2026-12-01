@@ -354,8 +354,10 @@ target dari mapping run-nya dan menulis blok `## Dispatch Target`; agent tidak
 boleh membaca KV sendiri. Klaim berumur lebih dari 1800 detik boleh diambil
 alih; target selesai tetap disimpan sebagai `completed_at` (tidak dihapus) agar
 rilis run lama tidak menghapus target generasi baru. Daftar target dibaca
-dengan `limit`/`offset`; target lebih tua dari 7200 detik ditandai `expired_at`
-dengan CAS. Untuk jawaban ganda, bandingkan `dispatch_id` di log jembatan dengan
+dengan `limit`/`offset`; setelah percakapan, runner memindai maksimal 25 key
+per run dari kursor `triage-prune-cursor` dan menandai target lebih tua dari
+7200 detik dengan `expired_at` (CAS), sehingga awalan key yang selesai tidak
+membuat target berikutnya kelaparan. Untuk jawaban ganda, bandingkan `dispatch_id` di log jembatan dengan
 `claimed_run_id` + issue di log runner, lalu periksa apakah jawaban triase kedua
 ditulis setelah jawaban pertama; prompt memeriksa ulang sebelum menulis, jadi
 kasus ini harusnya berhenti sebagai `sudah dijawab`. Untuk target mismatch,
