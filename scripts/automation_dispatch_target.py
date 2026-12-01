@@ -34,6 +34,7 @@ TARGET_PREFIX = "triage-target-"
 RUN_PREFIX = "triage-run-"
 LIST_PAGE_SIZE = 100
 LIST_MAX_PAGES = 100
+PRUNE_MAX_KEYS = 25
 _CLAIM: dict[str, Any] | None = None
 _ATEXIT_REGISTERED = False
 
@@ -165,7 +166,9 @@ def _prune_expired_targets(
     api_key: str, automation_id: str, api_url: str | None, now: int
 ) -> None:
     """Retire stale targets with a CAS write; never delete a newer generation."""
-    for key in _target_keys(api_key, automation_id, api_url):
+    for index, key in enumerate(_target_keys(api_key, automation_id, api_url)):
+        if index >= PRUNE_MAX_KEYS:
+            break
         try:
             read = _read_key(key, api_key, automation_id, api_url)
             if read is None:
