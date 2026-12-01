@@ -241,18 +241,20 @@ dispatch() { # dispatch <number> <reason> <key>
   fi
   # `POST /dispatch` has no request body (the live API spec confirms it), so the
   # issue number in `body` below never reaches the run. Record the target in the
-  # KV store before dispatching: the triage owner reads `triage-target-<n>` and
-  # triages exactly that issue instead of guessing from GitHub state (#1191).
-  # The key is per-issue, so a later dispatch for the same issue overwrites it;
-  # the agent deletes it after a successful triage.
-  kv_put "triage-target-$n" "$(jq -nc --argjson issue "$n" \
-    --arg reason "$reason" --arg key "$key" \
-    '{issue: $issue, reason: $reason, key: $key, at: (now|floor)}')" \
-    || echo "::warning::could not record the dispatch target for #$n; the run may fall back to the SASARAN rule."
-  body=$(jq -n --arg source triage-bridge --argjson issue "$n" \
-    --arg reason "$reason" --arg key "$key" \
-    '{source: $source, issue: $issue, reason: $reason, key: $key}')
+  # KV store before dispatching; the runner (which holds OPENHANDS_API_KEY)
+  # claims it atomically and injects `## Dispatch Target` into the agent prompt.
+  # The key is per-issue, so a later dispatch for the same issue overwrites it.
+  # A failed claim must fail closed, never fall back to guessing (#1199).
   RUN_AT=$(date -u +%s)
+  dispatch_id="${RUN_AT}-$$-${n}"
+  target_key="triage-target-$n"
+  kv_put "$target_key" "$(jq -nc --argjson issue "$n" \
+    --arg reason "$reason" --arg key "$key" --arg dispatch_id "$dispatch_id" \
+    '{issue: $issue, reason: $reason, key: $key, dispatch_id: $dispatch_id, at: (now|floor)}')" \
+    || echo "::warning::could not record the dispatch target for #$n; the run must fail closed and the sweep will retry."
+  body=$(jq -n --arg source triage-bridge --argjson issue "$n" \
+    --arg reason "$reason" --arg key "$key" --arg dispatch_id "$dispatch_id" \
+    '{source: $source, issue: $issue, reason: $reason, key: $key, dispatch_id: $dispatch_id}')
   code=$("$CURL" -s -o /tmp/triage-bridge.out -w '%{http_code}' -X POST \
     "$API/$TRIAGE_ID/dispatch" \
     -H "Authorization: Bearer $OPENHANDS_API_KEY" \
@@ -270,12 +272,22 @@ dispatch() { # dispatch <number> <reason> <key>
       RUN_ID=$(printf '%s' "$resp" | jq -r '.id // empty' 2>/dev/null || true)
       if [ -z "$RUN_ID" ]; then
         echo "::error::Dispatch for #$n was accepted (HTTP $code) but named no run; treating it as failed so the checkpoint is not finalised blind."
-        kv_del "triage-target-$n"
+        kv_del "$target_key"
         return 1
       fi
-      echo "Dispatched the triage owner for #$n ($reason, HTTP $code, run $RUN_ID)."
+      # Bind the target to THIS run. The runner reads its own
+      # AUTOMATION_RUN_ID mapping instead of taking the oldest queued target,
+      # so a run cannot triage another issue's dispatch (#1199 review).
+      mapping_key="triage-run-$RUN_ID"
+      if ! kv_put "$mapping_key" "$(jq -nc --arg target "$target_key" --argjson issue "$n" \
+        --arg reason "$reason" --arg key "$key" --arg dispatch_id "$dispatch_id" \
+        --arg run_id "$RUN_ID" \
+        '{target_key: $target, issue: $issue, reason: $reason, key: $key, dispatch_id: $dispatch_id, run_id: $run_id, at: (now|floor)}')"; then
+        echo "::warning::could not record the run mapping for #$n (run $RUN_ID); the runner will fail closed and the sweep will retry."
+      fi
+      echo "Dispatched the triage owner for #$n ($reason, HTTP $code, run $RUN_ID, dispatch $dispatch_id, target $target_key, mapping $mapping_key)."
       ;;
-    *) echo "::error::Dispatching the triage owner for #$n failed (HTTP $code)."; kv_del "triage-target-$n"; return 1 ;;
+    *) echo "::error::Dispatching the triage owner for #$n failed (HTTP $code)."; kv_del "$target_key"; return 1 ;;
   esac
 }
 
@@ -634,11 +646,10 @@ run_status() { # run_status <run-id>
 
 # Whether the issue already shows a triage answer. A completed run is only
 # trusted to have answered its checkpoint's issue when this holds (#877 review,
-# "issue asal terlantar setelah salah sasaran"): the dispatch names no issue
-# (`POST /dispatch` has no request body), so a run can triage a DIFFERENT issue
-# than the checkpoint's, and `COMPLETED` alone would then finalise a checkpoint
-# whose own issue was never answered — stranding it, because the sweep only
-# re-dispatches when the activity signal changes.
+# "issue asal terlantar setelah salah sasaran"): older runs predate the runner
+# target claim, and a target can be overwritten or expire, so `COMPLETED` alone
+# must not finalise a checkpoint whose own issue was never answered — stranding
+# it, because the sweep only re-dispatches when the activity signal changes.
 #
 # The triage owner writes only two things: the FINAL triage in the body under the
 # marker `<!-- sdlc:triase -->`, and a NON-FINAL triage as a comment. Every
@@ -1043,7 +1054,8 @@ write_sweep_side_marker() { # write_sweep_side_marker <number> <signal> <kind> <
 remove_sweep_marker() { # remove_sweep_marker <number>
   kv_del "$SWEEP_KEY$1"
   kv_del "$NATIVE_KEY$1"
-  kv_del "triage-target-$1"
+  # Do not delete triage-target-$1: a relabel may have written a new target
+  # after this checkpoint was read. The runner's CAS release/TTL retires it.
 }
 
 # --- Retry markers, for a deferral that could not reach the sweep checkpoint --
@@ -1896,8 +1908,6 @@ process_one() { # process_one <number> <inflight> [scope_ok]
         echo "#$n is ready and its deferred activity dispatch is moot; finalising the main slot."
         # Keep any relabel/conflict slot: only the activity request is moot.
         finalise_main_slot "$n" "$sig"
-        left=$(checkpoint_slot_values "$MARK_EXTRA" | grep -v '^$' | head -1)
-        [ -n "$left" ] || kv_del "triage-target-$n" || true
         return 1
         ;;
     esac
@@ -2061,7 +2071,6 @@ process_one() { # process_one <number> <inflight> [scope_ok]
     if [ "$slot_failed" = 0 ] && [ "$slot_pending" = 0 ]; then
       if [ "$slot_completed" = 1 ]; then
         write_sweep_marker "$n" "$sig" ""
-        kv_del "triage-target-$n" || true
       fi
       return 1
     fi

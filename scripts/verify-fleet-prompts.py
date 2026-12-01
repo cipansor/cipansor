@@ -28,18 +28,18 @@ API = "https://app.all-hands.dev/api/automation/v1"
 # The prompt markers that a converged SDLC 15 must carry. Each one is a fix that
 # was merged but could otherwise stay only in the repo:
 #   - the marker rule (a non-final triage comment must carry the marker);
-#   - the deterministic target rule (payload-less runs must not guess);
-#   - the KV target mailbox (the dispatch names no issue);
+#   - the explicit target rule (the runner claims a target; the agent must
+#     not guess and must fail closed when neither target nor payload exists);
 #   - the anti-loop label gate (the agent's own label write must not re-trigger).
 REQUIRED = {
     "SDLC 15 · Triase issue": [
-        "SASARAN (WAJIB saat payload kosong)",
+        "SASARAN (WAJIB — TARGET EKSPLISIT)",
+        "## Dispatch Target",
+        "tak ada target dispatch",
+        "SEBELUM MENULIS",
+        "dispatch_id",
+        "triage-run-",
         "Sertakan penanda tetap `<!-- sdlc:triase -->`",
-        "triage-target-",
-        "claimed_by",
-        "claimed_at",
-        "if_version",
-        "run_at",
         "ANTI-LOOP LABEL",
         "triage-gate-",
     ],
@@ -127,6 +127,23 @@ def main(api_func=api, builder=None, require_key=True):
             )
             failed = True
             continue
+        # The prompt alone is not enough for the triage owner (#1199): the
+        # runner must carry the claim module and the patched main.py.
+        if name == "SDLC 15 · Triase issue":
+            main = members.get("main.py", b"").decode("utf-8", "replace")
+            module = members.get("dispatch_target.py", b"").decode("utf-8", "replace")
+            missing = []
+            if "dispatch_target.py" not in members:
+                missing.append("dispatch_target.py")
+            missing += [
+                needle
+                for needle in ("claim_dispatch_target", "## Dispatch Target")
+                if needle not in (main + module)
+            ]
+            if missing:
+                print(f"DRIFT {name} ({listed['id']}): tarball runner missing {missing}")
+                failed = True
+                continue
         print(f"OK {name} ({listed['id']})")
 
     return 1 if failed else 0
@@ -142,15 +159,22 @@ class _SelfTestBuilder:
         return live if self.new_prompt_text is None else self.new_prompt_text
 
     def tarball_members(self, aid):
-        return {"prompt.txt": self.tarball.encode()}
+        return {
+            "prompt.txt": self.tarball.encode(),
+            "main.py": b"from dispatch_target import claim_dispatch_target\n",
+            "dispatch_target.py": b'## Dispatch Target\n',
+        }
 
 
 def self_test():
     """Exercise every exit path of `main` without the live API."""
     prompt = (
-        "SASARAN (WAJIB saat payload kosong)\n"
+        "SASARAN (WAJIB — TARGET EKSPLISIT)\n"
         "Sertakan penanda tetap `<!-- sdlc:triase -->`\n"
-        "triage-target- claimed_by claimed_at if_version run_at\n"
+        "## Dispatch Target\n"
+        "tak ada target dispatch\n"
+        "SEBELUM MENULIS dispatch_id\n"
+        "triage-run-\n"
         "ANTI-LOOP LABEL triage-gate-\n"
     )
     listing = {"automations": [{"id": "self-test", "name": "SDLC 15 · Triase issue"}]}
