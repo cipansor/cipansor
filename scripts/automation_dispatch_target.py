@@ -44,6 +44,10 @@ class TargetClaimError(RuntimeError):
     """The run has no claimable target and must fail closed."""
 
 
+class TargetStoreUnavailable(TargetClaimError):
+    """A transport failure: stop a best-effort scan instead of retrying it."""
+
+
 def _api_root(api_url: str | None = None) -> str:
     root = (api_url or os.environ.get("OPENHANDS_CLOUD_API_URL") or "").rstrip("/")
     return f"{root}/api/automation/v1" if root else API_ROOT
@@ -82,7 +86,7 @@ def _request(
             body = {}
         return exc.code, body
     except (urllib.error.URLError, TimeoutError, OSError) as exc:
-        raise TargetClaimError(f"target store unreachable: {exc}") from exc
+        raise TargetStoreUnavailable(f"target store unreachable: {exc}") from exc
 
 
 def _event_issue(event_payload: dict[str, Any] | None) -> int | None:
@@ -164,7 +168,11 @@ def _target_keys(api_key: str, automation_id: str, api_url: str | None) -> list[
 
 
 def _prune_expired_targets(
-    api_key: str, automation_id: str, api_url: str | None, now: int
+    api_key: str,
+    automation_id: str,
+    api_url: str | None,
+    now: int,
+    claim_at: int | None = None,
 ) -> None:
     """Retire stale targets with a CAS write; never delete a newer generation.
 
@@ -193,11 +201,17 @@ def _prune_expired_targets(
             if read is None:
                 continue
             value, version = read
+            if claim_at is not None:
+                at = value.get("at")
+                if isinstance(at, (int, float)) and at > claim_at:
+                    continue
             if not _target_is_stale(value, now):
                 continue
             retired = dict(value)
             retired["expired_at"] = now
             _write_key(key, retired, version, api_key, automation_id, api_url)
+        except TargetStoreUnavailable:
+            raise
         except TargetClaimError:
             continue
     if last:
@@ -425,10 +439,9 @@ def release_dispatch_target() -> None:
     except Exception:
         pass
     try:
-        # Use the claim time, not the wall clock: a replacement target written
-        # after this claim must not look stale just because release runs later.
-        prune_now = int(claim.get("claimed_at") or time.time())
-        _prune_expired_targets(api_key, automation_id, api_url, prune_now)
+        prune_now = int(time.time())
+        claim_at = int(claim.get("claimed_at") or prune_now)
+        _prune_expired_targets(api_key, automation_id, api_url, prune_now, claim_at)
     except Exception:
         # Cleanup is best effort; it must never turn a successful triage into a
         # failed run when KV is slow or times out.

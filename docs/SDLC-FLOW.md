@@ -358,7 +358,10 @@ rilis run lama tidak menghapus target generasi baru; rilis bersifat best-effort
 dengan `limit`/`offset`; setelah percakapan, runner memindai maksimal 25 key
 per run dari kursor `triage-prune-cursor` dan menandai target lebih tua dari
 7200 detik dengan `expired_at` (CAS), sehingga awalan key yang selesai tidak
-membuat target berikutnya kelaparan. Untuk jawaban ganda, bandingkan `dispatch_id` di log jembatan dengan
+membuat target berikutnya kelaparan. Umur dihitung saat rilis, bukan saat
+klaim; target yang `at`-nya lebih baru dari klaim dilewati agar generasi
+pengganti aman. Kegagalan transport menghentikan pemindaian seketika (tidak
+mencoba timeout 30 detik untuk setiap key). Untuk jawaban ganda, bandingkan `dispatch_id` di log jembatan dengan
 `claimed_run_id` + issue di log runner, lalu periksa apakah jawaban triase kedua
 ditulis setelah jawaban pertama; prompt memeriksa ulang sebelum menulis, jadi
 kasus ini harusnya berhenti sebagai `sudah dijawab`. Untuk target mismatch,
