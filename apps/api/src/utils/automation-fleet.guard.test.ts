@@ -3575,7 +3575,8 @@ describe('issue-triage-bridge.sh', () => {
     expect(kv['triage-target-818']).toMatchObject({ issue: 818, reason: 'labeled' });
     // #1199: the dispatch id is what lets the runner's claim and the bridge's
     // checkpoint be matched; it must be present before the run starts.
-    expect(kv['triage-target-818'].dispatch_id).toMatch(/^[0-9]+-[0-9]+-[0-9]+$/);
+    const target = kv['triage-target-818'] as { dispatch_id?: string };
+    expect(target.dispatch_id).toMatch(/^[0-9]+-[0-9]+-[0-9]+$/);
   });
 
   it('does not dispatch a label while this issue already has a run in flight', () => {
