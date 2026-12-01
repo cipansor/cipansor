@@ -2291,7 +2291,8 @@ assert m.patch_runner_main(patched, "aid-1") == patched
       [
         '-c',
         [
-          'import importlib.util, sys',
+          'import importlib.util, os, sys',
+          'os.environ["OPENHANDS_API_KEY"] = "k"',
           'spec = importlib.util.spec_from_file_location("dt", sys.argv[1])',
           'dt = importlib.util.module_from_spec(spec)',
           'spec.loader.exec_module(dt)',
