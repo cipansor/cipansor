@@ -832,6 +832,22 @@ activity_signal() { # activity_signal <number>; non-zero when a read fails
   printf '%s' "$sig"
 }
 
+# The epoch second of the latest non-fleet activity that `activity_signal`
+# hashes: the body's latest human edit and the newest non-fleet comment update.
+# 0 when neither can be read; callers fall back to the run start.
+latest_activity_at() { # latest_activity_at <number>
+  n="$1"
+  body_at=$(body_answered_at "$n" --non-fleet 2>/dev/null) || body_at=0
+  case "$body_at" in '' | *[!0-9]*) body_at=0 ;; esac
+  comments=$(gh api --paginate "repos/$REPO/issues/$n/comments?per_page=100" 2>/dev/null) \
+    || { printf '0'; return 0; }
+  comment_at=$(printf '%s' "$comments" \
+    | jq -s -r '[.[][] | select((((.user.login // "") | test("\\[bot\\]$")) or (.user.login // "") == "cipansor-bot") | not) | (.updated_at // .created_at // empty) | try fromdateiso8601 catch empty] | max // 0' 2>/dev/null) || comment_at=0
+  case "$comment_at" in '' | *[!0-9]*) comment_at=0 ;; esac
+  if [ "$comment_at" -gt "$body_at" ]; then body_at="$comment_at"; fi
+  printf '%s' "$body_at"
+}
+
 # Write the sweep checkpoint. `run` is the run answering the signal: it is
 # written while the run is in flight (so the next sweep can read its outcome) and
 # cleared once the run COMPLETED (a finished checkpoint). An empty `run` is the
@@ -1894,6 +1910,25 @@ process_one() { # process_one <number> <inflight> [scope_ok]
   read_sweep_marker "$n"
   read_retry_marker "$n"
   prev_sig="$SIGNAL"; prev_run="$MARK_RUN"; prev_run_at="$MARK_RUN_AT"; prev_extra="$MARK_EXTRA"; prev_form="$MARK_FORM"; prev_at="$MARK_AT"; prev_attempt="$MARK_ATTEMPT"
+  # #1208: a run may correctly stop without writing when the activity is
+  # already answered. Judge its answer against the activity, not the run start.
+  # The checkpoint's `activity_at` belongs to `prev_sig`; a retry marker's
+  # `activity_at` belongs to `RETRY_SIGNAL`. Never carry an old episode's time
+  # into a different signal.
+  answered_since="$prev_run_at"; answered_strict=0
+  if [ "$prev_sig" = "$sig" ] && [ -n "$MARK_ACTIVITY_AT" ] \
+     && [ "$MARK_ACTIVITY_AT" != "$prev_run_at" ]; then
+    answered_since="$MARK_ACTIVITY_AT"; answered_strict=1
+  elif [ "$RETRY_SIGNAL" = "$sig" ] && [ -n "$RETRY_ACTIVITY_AT" ] \
+       && [ "$RETRY_ACTIVITY_AT" != "$prev_run_at" ]; then
+    answered_since="$RETRY_ACTIVITY_AT"; answered_strict=1
+  else
+    activity_at=$(latest_activity_at "$n")
+    case "$activity_at" in '' | *[!0-9]*) activity_at=0 ;; esac
+    if [ "$activity_at" -gt 0 ]; then
+      answered_since="$activity_at"; answered_strict=1
+    fi
+  fi
   # A deferred `activity` dispatch on an issue that is already `ready` is moot:
   # `ready` ends the triage episode, so re-dispatching a payload-less run can
   # only mis-target another issue (#1194 → #1191). Finalise the checkpoint
@@ -1993,7 +2028,7 @@ process_one() { # process_one <number> <inflight> [scope_ok]
         COMPLETED)
           # A side run (label dispatch) names no issue either, so it is trusted
           # only when THIS issue shows a triage answer (#877 review).
-          if [ "$(triage_answered "$n" "$prev_run_at")" = "1" ]; then
+          if [ "$(triage_answered "$n" "$answered_since" "$answered_strict")" = "1" ]; then
             slot_completed=1
           else
             echo "#$n: side run ${srun} completed but #$n shows no triage answer; retrying."
@@ -2029,7 +2064,7 @@ process_one() { # process_one <number> <inflight> [scope_ok]
           # it, because the sweep re-dispatches only when the signal changes. An
           # unanswered completed run is retried like an infra failure, bounded by
           # the same attempt cap.
-          if [ "$(triage_answered "$n" "$prev_run_at")" = "1" ]; then
+          if [ "$(triage_answered "$n" "$answered_since" "$answered_strict")" = "1" ]; then
             echo "#$n: run ${prev_run} completed."
             slot_completed=1
           elif [ "$prev_attempt" -ge "$ATTEMPT_MAX" ]; then
