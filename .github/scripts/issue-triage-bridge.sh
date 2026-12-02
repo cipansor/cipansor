@@ -928,6 +928,15 @@ sweep_marker_value() { # sweep_marker_value <stored> <sig> <run> <at> <preserve>
       *label*) v_kind=label ;;
       *) [ -n "$v_kind" ] || v_kind="$prev_kind" ;;
     esac
+    # A re-deferred activity keeps the time of the activity it queued. Dropping
+    # it here makes the eventual run look older than its own start (#1208
+    # review). A label request deliberately has no activity time.
+    if [ "$v_kind" = "activity" ] && [ "$v_activity_at" = 0 ] \
+       && [ "$prev_sig" = "$v_sig" ]; then
+      prev_activity_at=$(printf '%s' "$stored" | jq -r '.activity_at // 0' 2>/dev/null) || prev_activity_at=0
+      case "$prev_activity_at" in '' | *[!0-9]*) prev_activity_at=0 ;; esac
+      v_activity_at="$prev_activity_at"
+    fi
   fi
   mention="{}"
   if [ -n "$v_run" ]; then
@@ -2109,18 +2118,35 @@ process_one() { # process_one <number> <inflight> [scope_ok]
     fi
   fi
 
-  # The activity needs a dispatch. Defer while the pool is full so a burst is not
-  # formed (#841): the next sweep picks the issue up, so nothing is lost. The
-  # checkpoint is a plain KV upsert, so re-writing the same `pending` value is
-  # harmless (no comment, no issue update time). The FIRST deferral time is kept
-  # across re-deferrals (K25, #872) so the sweep's FIFO order cannot be reset by
-  # a later activity change: an existing pending checkpoint keeps its `at` (a
-  # pre-`at` pending one counts as oldest, 0), while a first deferral stamps now.
-  # The attempt count is carried (explicitly), so a deferral does not restart the
-  # retry budget.
+  # The activity needs a dispatch. Compute the activity time before either the
+  # deferral or the dispatch writes it: a queued activity must carry the time of
+  # the activity it represents, or the run that eventually answers it will look
+  # stale against its own start (#1208 review).
+  dispatch_activity_at=""
+  if [ "$prev_sig" = "$sig" ] && [ -n "$MARK_ACTIVITY_AT" ]; then
+    dispatch_activity_at="$MARK_ACTIVITY_AT"
+  elif [ "$RETRY_SIGNAL" = "$sig" ] && [ -n "$RETRY_ACTIVITY_AT" ]; then
+    dispatch_activity_at="$RETRY_ACTIVITY_AT"
+  elif [ "$prev_sig" != "$sig" ] \
+       || { [ "$prev_run" = "$PENDING_RUN" ] && [ "$MARK_PENDING_KIND" = "activity" ]; }; then
+    current_activity_at=$(latest_activity_at "$n")
+    case "$current_activity_at" in '' | *[!0-9]*) current_activity_at=0 ;; esac
+    if [ "$current_activity_at" -gt 0 ]; then
+      dispatch_activity_at="$current_activity_at"
+    fi
+  fi
+
+  # Defer while the pool is full so a burst is not formed (#841): the next sweep
+  # picks the issue up, so nothing is lost. The checkpoint is a plain KV upsert,
+  # so re-writing the same `pending` value is harmless (no comment, no issue
+  # update time). The FIRST deferral time is kept across re-deferrals (K25, #872)
+  # so the sweep's FIFO order cannot be reset by a later activity change: an
+  # existing pending checkpoint keeps its `at` (a pre-`at` pending one counts as
+  # oldest, 0), while a first deferral stamps now. The attempt count is carried
+  # (explicitly), so a deferral does not restart the retry budget.
   if [ "$inflight" -ge "$MAX_INFLIGHT" ]; then
     if [ "$prev_run" = "$PENDING_RUN" ]; then at="${prev_at:-0}"; else at=""; fi
-    write_sweep_marker "$n" "$sig" "$PENDING_RUN" "$at" "" "$attempt_next" "activity"
+    write_sweep_marker "$n" "$sig" "$PENDING_RUN" "$at" "" "$attempt_next" "activity" "" "$dispatch_activity_at"
     echo "#$n: deferred, ${inflight} triage run(s) already in flight (MAX_INFLIGHT=$MAX_INFLIGHT)."
     return 3
   fi
@@ -2143,29 +2169,10 @@ process_one() { # process_one <number> <inflight> [scope_ok]
       retry_covered=1
       if [ "$RETRY_MENTION" = 1 ]; then dispatch_mention=1; fi
     fi
-    # Copy a time only from a marker that names THIS signal. An old episode's
-    # `activity_at` must not be attached to the new hash: a later answer to the
-    # old episode would then close the new one (#1208 review). For a new signal,
-    # derive the time from the current activity; for the same signal without a
-    # time, leave the run start as the safe lower bound.
-    dispatch_activity_at="$RUN_AT"
-    if [ "$prev_sig" = "$sig" ]; then
-      # Same episode: a missing time means a label run (or a pre-fix
-      # checkpoint), not an activity to date; keep the run start as the bound.
-      if [ -n "$MARK_ACTIVITY_AT" ]; then
-        dispatch_activity_at="$MARK_ACTIVITY_AT"
-      elif [ "$RETRY_SIGNAL" = "$sig" ] && [ -n "$RETRY_ACTIVITY_AT" ]; then
-        dispatch_activity_at="$RETRY_ACTIVITY_AT"
-      fi
-    elif [ "$RETRY_SIGNAL" = "$sig" ] && [ -n "$RETRY_ACTIVITY_AT" ]; then
-      dispatch_activity_at="$RETRY_ACTIVITY_AT"
-    else
-      current_activity_at=$(latest_activity_at "$n")
-      case "$current_activity_at" in '' | *[!0-9]*) current_activity_at=0 ;; esac
-      if [ "$current_activity_at" -gt 0 ]; then
-        dispatch_activity_at="$current_activity_at"
-      fi
-    fi
+    # `dispatch_activity_at` was computed before the deferral check: only a
+    # marker that names THIS signal supplies it. An old episode's time must not
+    # be attached to the new hash (#1208 review). If it is empty, the run start
+    # remains the safe lower bound.
     write_sweep_marker "$n" "$sig" "$RUN_ID" "" "$dispatch_mention" "$attempt_next" "" "$RUN_AT" "$dispatch_activity_at"
     # Consume the retry only after the checkpoint write succeeded; a failed write
     # must keep the deferral for the next sweep (#1195 review).

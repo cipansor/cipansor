@@ -5174,6 +5174,91 @@ describe('issue-triage-bridge.sh', () => {
     expect(kv['triage-sweep-818']).not.toHaveProperty('activity_at');
   });
 
+  it('keeps the queued activity time through deferral, dispatch, and completion', () => {
+    // #1208 review: a full pool must not lose the activity time. Without it the
+    // dispatched run is compared with its own start, so a valid answer from
+    // before the run looks stale and the issue is retried to ATTEMPT_MAX.
+    const activityAt = Math.floor(Date.parse('2026-12-01T10:00:00Z') / 1000);
+    const bodyEdit = JSON.stringify({
+      data: {
+        repository: {
+          issue: {
+            createdAt: '2026-12-01T09:00:00Z',
+            userContentEdits: {
+              nodes: [{ editedAt: '2026-12-01T10:00:00Z' }],
+            },
+          },
+        },
+      },
+    });
+    const base = {
+      GH_STUB_SEARCH: '2026-10-14T02:14:15Z 818',
+      GH_STUB_BODY: 'queued',
+      GH_STUB_BODY_EDIT_JSON: bodyEdit,
+      GH_STUB_TRIAGE_ANSWER: '0',
+    };
+
+    const queued = runBridge(
+      {
+        ...base,
+        MAX_INFLIGHT: '2',
+        CURL_STUB_RUNS: '{"runs":[{"status":"RUNNING"},{"status":"RUNNING"}]}',
+      },
+      ['--sweep']
+    );
+    expect(queued.calls).not.toContain('DISPATCH');
+    expect(queued.kv['triage-sweep-818']).toMatchObject({
+      run: 'pending',
+      activity_at: activityAt,
+      extra: { pending: 'activity' },
+    });
+
+    const requeued = runBridge(
+      {
+        ...base,
+        MAX_INFLIGHT: '2',
+        KV_SEED: { 'triage-sweep-818': queued.kv['triage-sweep-818'] },
+        CURL_STUB_RUNS: '{"runs":[{"status":"RUNNING"},{"status":"RUNNING"}]}',
+      },
+      ['--sweep']
+    );
+    expect(requeued.calls).not.toContain('DISPATCH');
+    expect(requeued.kv['triage-sweep-818']).toMatchObject({
+      run: 'pending',
+      activity_at: activityAt,
+    });
+
+    const dispatched = runBridge(
+      {
+        ...base,
+        KV_SEED: { 'triage-sweep-818': requeued.kv['triage-sweep-818'] },
+        CURL_STUB_RUNS: '{"runs":[]}',
+      },
+      ['--sweep']
+    );
+    expect(dispatched.calls).toContain('DISPATCH');
+    expect(dispatched.kv['triage-sweep-818']).toMatchObject({
+      run: 'run-1',
+      activity_at: activityAt,
+    });
+
+    const completed = runBridge(
+      {
+        ...base,
+        GH_STUB_TRIAGE_ANSWER: '1',
+        GH_STUB_TRIAGE_AT: '2026-12-01T10:05:00Z',
+        KV_SEED: { 'triage-sweep-818': dispatched.kv['triage-sweep-818'] },
+        CURL_STUB_RUNS: '{"runs":[{"id":"run-1","status":"COMPLETED"}]}',
+      },
+      ['--sweep']
+    );
+    expect(completed.calls).not.toContain('DISPATCH');
+    expect(completed.kv['triage-sweep-818']).toEqual({
+      signal: signal('queued'),
+      run: '',
+    });
+  });
+
   it('finalises a completed run whose issue carries only a contract-shaped triage comment', () => {
     // #877 review, "triase nonfinal sah memicu retry palsu": the writing
     // contract once asked only for a `## Triase` comment, so a comment written
