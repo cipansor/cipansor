@@ -5017,6 +5017,163 @@ describe('issue-triage-bridge.sh', () => {
     expect(calls).toContain('DISPATCH');
   });
 
+  it('does not copy an old retry activity time onto a new signal', () => {
+    // #1208 review: a comment queued while an old run was active, then edited
+    // before the sweep, leaves a retry marker for the OLD hash. Copying its time
+    // onto the new hash lets an answer to the old comment close the edit.
+    const oldActivityAt = Math.floor(Date.parse('2026-12-02T01:20:00Z') / 1000);
+    const newActivityAt = Math.floor(Date.parse('2026-12-02T01:30:00Z') / 1000);
+    const runAt = Math.floor(Date.parse('2026-12-02T01:40:00Z') / 1000);
+    const bodyEdit = JSON.stringify({
+      data: {
+        repository: {
+          issue: {
+            createdAt: '2026-12-02T01:00:00Z',
+            userContentEdits: {
+              nodes: [{ editedAt: '2026-12-02T01:30:00Z' }],
+            },
+          },
+        },
+      },
+    });
+    const { calls, kv } = runBridge(
+      {
+        GH_STUB_SEARCH: '2026-10-14T02:14:15Z 818',
+        GH_STUB_BODY: 'new',
+        GH_STUB_BODY_EDIT_JSON: bodyEdit,
+        GH_STUB_TRIAGE_ANSWER: '0',
+        KV_SEED: {
+          'triage-sweep-818': {
+            signal: signal('old'),
+            run: 'run-x',
+            run_at: runAt,
+          },
+          'triage-retry-818': {
+            signal: signal('old-comment'),
+            at: oldActivityAt,
+            activity_at: oldActivityAt,
+            kind: 'activity',
+          },
+        },
+        CURL_STUB_RUNS: '{"runs":[{"id":"run-x","status":"COMPLETED"}]}',
+      },
+      ['--sweep']
+    );
+    expect(calls).toContain('DISPATCH');
+    expect(kv['triage-sweep-818']).toMatchObject({
+      signal: signal('new'),
+      activity_at: newActivityAt,
+    });
+  });
+
+  it('does not let an answer before a label change close the label run', () => {
+    // #1208 review: a label change is not part of `activity_signal`; a prior
+    // triage answer must not be accepted merely because it is newer than the
+    // last comment. A label run falls back to its run start.
+    const raw = JSON.stringify([
+      {
+        user: { login: 'reporter' },
+        updated_at: '2026-01-01T00:00:00Z',
+        body: 'comment',
+      },
+      {
+        user: { login: 'cipansor-bot' },
+        updated_at: '2026-12-02T10:05:00Z',
+        body: '<!-- sdlc:triase -->',
+      },
+    ]);
+    const runAt = Math.floor(Date.parse('2026-12-02T10:20:00Z') / 1000);
+    const { calls } = runBridge(
+      {
+        GH_STUB_SEARCH: '2026-10-14T02:14:15Z 818',
+        GH_STUB_BODY: 'triaged',
+        GH_STUB_RAW_COMMENTS_JSON: raw,
+        KV_SEED: {
+          'triage-sweep-818': {
+            signal: signal('triaged', 'comment'),
+            run: 'run-x',
+            run_at: runAt,
+          },
+        },
+        CURL_STUB_RUNS: '{"runs":[{"id":"run-x","status":"COMPLETED"}]}',
+      },
+      ['--sweep']
+    );
+    expect(calls).toContain('DISPATCH');
+  });
+
+  it('does not let an answer before a label change close a side label run', () => {
+    // The same separation applies to the shared checkpoint's side slot
+    // (`extra.conflict`/`extra.relabel`), which is also a label review.
+    const raw = JSON.stringify([
+      {
+        user: { login: 'reporter' },
+        updated_at: '2026-01-01T00:00:00Z',
+        body: 'comment',
+      },
+      {
+        user: { login: 'cipansor-bot' },
+        updated_at: '2026-12-02T10:05:00Z',
+        body: '<!-- sdlc:triase -->',
+      },
+    ]);
+    const runAt = Math.floor(Date.parse('2026-12-02T10:20:00Z') / 1000);
+    const { calls } = runBridge(
+      {
+        GH_STUB_SEARCH: '2026-10-14T02:14:15Z 818',
+        GH_STUB_BODY: 'triaged',
+        GH_STUB_RAW_COMMENTS_JSON: raw,
+        KV_SEED: {
+          'triage-sweep-818': {
+            signal: signal('triaged', 'comment'),
+            run: '',
+            run_at: runAt,
+            extra: { conflict: 'conflict-run' },
+          },
+        },
+        CURL_STUB_RUNS: '{"runs":[{"id":"conflict-run","status":"COMPLETED"}]}',
+      },
+      ['--sweep']
+    );
+    expect(calls).toContain('DISPATCH');
+  });
+
+  it('does not attach an activity time when retrying a label run', () => {
+    // A label run has no activity timestamp; retrying it must keep the run
+    // start as the bound instead of dating it with the last comment.
+    const raw = JSON.stringify([
+      {
+        user: { login: 'reporter' },
+        updated_at: '2026-01-01T00:00:00Z',
+        body: 'comment',
+      },
+      {
+        user: { login: 'cipansor-bot' },
+        updated_at: '2026-12-02T10:05:00Z',
+        body: '<!-- sdlc:triase -->',
+      },
+    ]);
+    const runAt = Math.floor(Date.parse('2026-12-02T10:20:00Z') / 1000);
+    const { calls, kv } = runBridge(
+      {
+        GH_STUB_SEARCH: '2026-10-14T02:14:15Z 818',
+        GH_STUB_BODY: 'triaged',
+        GH_STUB_RAW_COMMENTS_JSON: raw,
+        KV_SEED: {
+          'triage-sweep-818': {
+            signal: signal('triaged', 'comment'),
+            run: 'run-x',
+            run_at: runAt,
+          },
+        },
+        CURL_STUB_RUNS: '{"runs":[{"id":"run-x","status":"COMPLETED"}]}',
+      },
+      ['--sweep']
+    );
+    expect(calls).toContain('DISPATCH');
+    expect(kv['triage-sweep-818']).not.toHaveProperty('activity_at');
+  });
+
   it('finalises a completed run whose issue carries only a contract-shaped triage comment', () => {
     // #877 review, "triase nonfinal sah memicu retry palsu": the writing
     // contract once asked only for a `## Triase` comment, so a comment written

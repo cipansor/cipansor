@@ -1914,7 +1914,9 @@ process_one() { # process_one <number> <inflight> [scope_ok]
   # already answered. Judge its answer against the activity, not the run start.
   # The checkpoint's `activity_at` belongs to `prev_sig`; a retry marker's
   # `activity_at` belongs to `RETRY_SIGNAL`. Never carry an old episode's time
-  # into a different signal.
+  # into a different signal. A label dispatch has no `activity_at` (a label
+  # change is not part of `activity_signal`), so it falls back to the run start;
+  # otherwise an answer written before the label change could close it.
   answered_since="$prev_run_at"; answered_strict=0
   if [ "$prev_sig" = "$sig" ] && [ -n "$MARK_ACTIVITY_AT" ] \
      && [ "$MARK_ACTIVITY_AT" != "$prev_run_at" ]; then
@@ -1922,12 +1924,6 @@ process_one() { # process_one <number> <inflight> [scope_ok]
   elif [ "$RETRY_SIGNAL" = "$sig" ] && [ -n "$RETRY_ACTIVITY_AT" ] \
        && [ "$RETRY_ACTIVITY_AT" != "$prev_run_at" ]; then
     answered_since="$RETRY_ACTIVITY_AT"; answered_strict=1
-  else
-    activity_at=$(latest_activity_at "$n")
-    case "$activity_at" in '' | *[!0-9]*) activity_at=0 ;; esac
-    if [ "$activity_at" -gt 0 ]; then
-      answered_since="$activity_at"; answered_strict=1
-    fi
   fi
   # A deferred `activity` dispatch on an issue that is already `ready` is moot:
   # `ready` ends the triage episode, so re-dispatching a payload-less run can
@@ -2027,8 +2023,10 @@ process_one() { # process_one <number> <inflight> [scope_ok]
           ;;
         COMPLETED)
           # A side run (label dispatch) names no issue either, so it is trusted
-          # only when THIS issue shows a triage answer (#877 review).
-          if [ "$(triage_answered "$n" "$answered_since" "$answered_strict")" = "1" ]; then
+          # only when THIS issue shows a triage answer (#877 review). A label
+          # change is not in `activity_signal`, so use the main checkpoint's run
+          # start, never a comment/edit timestamp that predates the label.
+          if [ "$(triage_answered "$n" "$prev_run_at")" = "1" ]; then
             slot_completed=1
           else
             echo "#$n: side run ${srun} completed but #$n shows no triage answer; retrying."
@@ -2145,10 +2143,28 @@ process_one() { # process_one <number> <inflight> [scope_ok]
       retry_covered=1
       if [ "$RETRY_MENTION" = 1 ]; then dispatch_mention=1; fi
     fi
+    # Copy a time only from a marker that names THIS signal. An old episode's
+    # `activity_at` must not be attached to the new hash: a later answer to the
+    # old episode would then close the new one (#1208 review). For a new signal,
+    # derive the time from the current activity; for the same signal without a
+    # time, leave the run start as the safe lower bound.
     dispatch_activity_at="$RUN_AT"
-    if [ -n "$MARK_ACTIVITY_AT" ]; then dispatch_activity_at="$MARK_ACTIVITY_AT"; fi
-    if [ "$retry_covered" = 1 ] && [ -n "$RETRY_ACTIVITY_AT" ]; then
+    if [ "$prev_sig" = "$sig" ]; then
+      # Same episode: a missing time means a label run (or a pre-fix
+      # checkpoint), not an activity to date; keep the run start as the bound.
+      if [ -n "$MARK_ACTIVITY_AT" ]; then
+        dispatch_activity_at="$MARK_ACTIVITY_AT"
+      elif [ "$RETRY_SIGNAL" = "$sig" ] && [ -n "$RETRY_ACTIVITY_AT" ]; then
+        dispatch_activity_at="$RETRY_ACTIVITY_AT"
+      fi
+    elif [ "$RETRY_SIGNAL" = "$sig" ] && [ -n "$RETRY_ACTIVITY_AT" ]; then
       dispatch_activity_at="$RETRY_ACTIVITY_AT"
+    else
+      current_activity_at=$(latest_activity_at "$n")
+      case "$current_activity_at" in '' | *[!0-9]*) current_activity_at=0 ;; esac
+      if [ "$current_activity_at" -gt 0 ]; then
+        dispatch_activity_at="$current_activity_at"
+      fi
     fi
     write_sweep_marker "$n" "$sig" "$RUN_ID" "" "$dispatch_mention" "$attempt_next" "" "$RUN_AT" "$dispatch_activity_at"
     # Consume the retry only after the checkpoint write succeeded; a failed write
