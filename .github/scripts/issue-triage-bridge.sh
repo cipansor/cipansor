@@ -497,8 +497,9 @@ adopt_legacy_state_marker() { # adopt_legacy_state_marker <number>
 # (the per-kind side runs, a compact JSON object), MARK_AT (the epoch second of a
 # `pending` checkpoint's first deferral, or ""), MARK_FORM
 # (`none`/`some`/`unknown`), MARK_ACTIVE (1 when any slot is unfinished),
-# MARK_PENDING (1 when any slot is `pending`) and MARK_MENTION (1 when the
-# checkpoint was created by a maintainer's mention).
+# MARK_PENDING (1 when any slot is `pending`), MARK_MENTION (1 when the
+# checkpoint was created by a maintainer's mention) and MARK_RUN_KIND
+# (`label` for a label review, empty for activity/legacy checkpoints).
 SIGNAL=""
 MARK_RUN=""
 MARK_EXTRA="{}"
@@ -511,8 +512,9 @@ MARK_MENTION=0
 # absent. Read here, not from a key of its own, so it survives a deferral or a
 # side write that carries the checkpoint forward (#877 review).
 MARK_ATTEMPT=0
+MARK_RUN_KIND=""
 read_sweep_marker() { # read_sweep_marker <number>
-  SIGNAL=""; MARK_RUN=""; MARK_RUN_AT=""; MARK_ACTIVITY_AT=""; MARK_EXTRA="{}"; MARK_AT=""; MARK_FORM="none"; MARK_ACTIVE=0; MARK_PENDING=0; MARK_MENTION=0; MARK_ATTEMPT=0; MARK_PENDING_KIND=""
+  SIGNAL=""; MARK_RUN=""; MARK_RUN_AT=""; MARK_ACTIVITY_AT=""; MARK_EXTRA="{}"; MARK_AT=""; MARK_FORM="none"; MARK_ACTIVE=0; MARK_PENDING=0; MARK_MENTION=0; MARK_ATTEMPT=0; MARK_PENDING_KIND=""; MARK_RUN_KIND=""
   # `|| rc=$?` (not `; rc=$?`): a 404 is a normal answer, and under `set -e` a
   # bare failing command aborts the script — the direct callers in
   # `recover_ready`/`purge_markers` are not inside an `if`, so the absent-key
@@ -531,6 +533,7 @@ read_sweep_marker() { # read_sweep_marker <number>
   case "$MARK_ACTIVITY_AT" in '' | *[!0-9]*) MARK_ACTIVITY_AT="" ;; esac
   MARK_EXTRA=$(printf '%s' "$KV_JSON" | jq -c '.extra // {}' 2>/dev/null) || MARK_EXTRA="{}"
   MARK_PENDING_KIND=$(printf '%s' "$KV_JSON" | jq -r '.extra.pending // ""' 2>/dev/null) || MARK_PENDING_KIND=""
+  MARK_RUN_KIND=$(printf '%s' "$KV_JSON" | jq -r '.run_kind // ""' 2>/dev/null) || MARK_RUN_KIND=""
   # `extra.pending` is a queued request even when the main `run` slot is empty
   # (a summary answer can finish the run while a label stays queued). Count it as
   # an active slot so the recovery pass does not skip the checkpoint (#1195
@@ -540,7 +543,7 @@ read_sweep_marker() { # read_sweep_marker <number>
   case "$MARK_AT" in '' | *[!0-9]*) MARK_AT="" ;; esac
   MARK_ATTEMPT=$(printf '%s' "$KV_JSON" | jq -r '.attempt // 0' 2>/dev/null) || MARK_ATTEMPT=0
   case "$MARK_ATTEMPT" in '' | *[!0-9]*) MARK_ATTEMPT=0 ;; esac
-  [ -n "$SIGNAL" ] || { SIGNAL=""; MARK_RUN=""; MARK_RUN_AT=""; MARK_ACTIVITY_AT=""; MARK_EXTRA="{}"; MARK_AT=""; MARK_ATTEMPT=0; MARK_PENDING_KIND=""; MARK_FORM="none"; return 0; }
+  [ -n "$SIGNAL" ] || { SIGNAL=""; MARK_RUN=""; MARK_RUN_AT=""; MARK_ACTIVITY_AT=""; MARK_EXTRA="{}"; MARK_AT=""; MARK_ATTEMPT=0; MARK_PENDING_KIND=""; MARK_RUN_KIND=""; MARK_FORM="none"; return 0; }
   MARK_FORM="some"
   case "$(printf '%s' "$KV_JSON" | jq -r '.mention // false' 2>/dev/null)" in
     true) MARK_MENTION=1 ;;
@@ -832,6 +835,22 @@ activity_signal() { # activity_signal <number>; non-zero when a read fails
   printf '%s' "$sig"
 }
 
+# The epoch second of the latest non-fleet activity that `activity_signal`
+# hashes: the body's latest human edit and the newest non-fleet comment update.
+# 0 when neither can be read; callers fall back to the run start.
+latest_activity_at() { # latest_activity_at <number>
+  n="$1"
+  body_at=$(body_answered_at "$n" --non-fleet 2>/dev/null) || body_at=0
+  case "$body_at" in '' | *[!0-9]*) body_at=0 ;; esac
+  comments=$(gh api --paginate "repos/$REPO/issues/$n/comments?per_page=100" 2>/dev/null) \
+    || { printf '0'; return 0; }
+  comment_at=$(printf '%s' "$comments" \
+    | jq -s -r '[.[][] | select((((.user.login // "") | test("\\[bot\\]$")) or (.user.login // "") == "cipansor-bot") | not) | (.updated_at // .created_at // empty) | try fromdateiso8601 catch empty] | max // 0' 2>/dev/null) || comment_at=0
+  case "$comment_at" in '' | *[!0-9]*) comment_at=0 ;; esac
+  if [ "$comment_at" -gt "$body_at" ]; then body_at="$comment_at"; fi
+  printf '%s' "$body_at"
+}
+
 # Write the sweep checkpoint. `run` is the run answering the signal: it is
 # written while the run is in flight (so the next sweep can read its outcome) and
 # cleared once the run COMPLETED (a finished checkpoint). An empty `run` is the
@@ -887,8 +906,8 @@ MARK_WRITE_OK=0
 # is dispatching under — and otherwise carried from <stored> while the signal
 # matches and a slot is still open (`run` non-empty), so a deferral or a side
 # write cannot silently reset the budget. Echoed for `sweep_cas_write` to PUT.
-sweep_marker_value() { # sweep_marker_value <stored> <sig> <run> <at> <preserve> [mention] [attempt] [pending-kind] [run-at] [activity-at]
-  stored="$1"; v_sig="$2"; v_run="$3"; v_at="$4"; v_preserve="$5"; v_mention="${6:-}"; v_attempt="${7:-}"; v_kind="${8:-}"; v_run_at="${9:-}"; v_activity_at="${10:-}"
+sweep_marker_value() { # sweep_marker_value <stored> <sig> <run> <at> <preserve> [mention] [attempt] [pending-kind] [run-at] [activity-at] [run-kind]
+  stored="$1"; v_sig="$2"; v_run="$3"; v_at="$4"; v_preserve="$5"; v_mention="${6:-}"; v_attempt="${7:-}"; v_kind="${8:-}"; v_run_at="${9:-}"; v_activity_at="${10:-}"; v_run_kind="${11:-}"
   case "$v_run_at" in '' | *[!0-9]*) v_run_at=0 ;; esac
   case "$v_activity_at" in '' | *[!0-9]*) v_activity_at=0 ;; esac
   carry="{}"
@@ -901,7 +920,7 @@ sweep_marker_value() { # sweep_marker_value <stored> <sig> <run> <at> <preserve>
     prev_attempt="$pa"
     prev_kind=$(printf '%s' "$stored" | jq -r '.extra.pending // ""' 2>/dev/null) || prev_kind=""
     if [ "$v_preserve" = 1 ] && [ -n "$v_run" ]; then
-      carry=$(printf '%s' "$stored" | jq -c 'del(.signal, .run, .run_at, .activity_at, .at, .mention, .attempt)' 2>/dev/null) || carry="{}"
+      carry=$(printf '%s' "$stored" | jq -c 'del(.signal, .run, .run_at, .activity_at, .at, .mention, .attempt, .run_kind)' 2>/dev/null) || carry="{}"
     fi
   fi
   # A label request outranks an activity request for the same episode: the label
@@ -912,6 +931,15 @@ sweep_marker_value() { # sweep_marker_value <stored> <sig> <run> <at> <preserve>
       *label*) v_kind=label ;;
       *) [ -n "$v_kind" ] || v_kind="$prev_kind" ;;
     esac
+    # A re-deferred activity keeps the time of the activity it queued. Dropping
+    # it here makes the eventual run look older than its own start (#1208
+    # review). A label request deliberately has no activity time.
+    if [ "$v_kind" = "activity" ] && [ "$v_activity_at" = 0 ] \
+       && [ "$prev_sig" = "$v_sig" ]; then
+      prev_activity_at=$(printf '%s' "$stored" | jq -r '.activity_at // 0' 2>/dev/null) || prev_activity_at=0
+      case "$prev_activity_at" in '' | *[!0-9]*) prev_activity_at=0 ;; esac
+      v_activity_at="$prev_activity_at"
+    fi
   fi
   mention="{}"
   if [ -n "$v_run" ]; then
@@ -925,13 +953,14 @@ sweep_marker_value() { # sweep_marker_value <stored> <sig> <run> <at> <preserve>
   # Explicit attempt wins; otherwise carry it while a slot is still open.
   [ -n "$v_attempt" ] || v_attempt="$prev_attempt"
   [ -n "$v_run" ] || v_attempt=0
-  jq -nc --arg s "$v_sig" --arg r "$v_run" --arg a "$v_at" --argjson c "$carry" --argjson mn "$mention" --argjson n "$v_attempt" --arg k "$v_kind" --argjson ra "$v_run_at" --argjson aa "$v_activity_at" \
+  jq -nc --arg s "$v_sig" --arg r "$v_run" --arg a "$v_at" --argjson c "$carry" --argjson mn "$mention" --argjson n "$v_attempt" --arg k "$v_kind" --argjson ra "$v_run_at" --argjson aa "$v_activity_at" --arg rk "$v_run_kind" \
     '((($c.extra // {}) | del(.pending)) + (if ($r == "pending" and $k != "") then {pending: $k} else {} end)) as $e
      | ($c | del(.extra)) + $mn + {signal: $s, run: $r}
      + (if ($e | length) > 0 then {extra: $e} else {} end)
      + (if ($r == "pending" and $a != "") then {at: ($a|tonumber)} else {} end)
      + (if ($r != "" and $r != "pending" and $ra > 0) then {run_at: $ra} else {} end)
      + (if ($r != "" and $aa > 0 and $aa != $ra) then {activity_at: $aa} else {} end)
+     + (if ($r != "" and $rk != "") then {run_kind: $rk} else {} end)
      + (if $n > 0 then {attempt: $n} else {} end)'
 }
 
@@ -1014,12 +1043,12 @@ sweep_cas_write() { # sweep_cas_write <key> <value-fn> <value-fn-args...>
   return 1
 }
 
-write_sweep_marker() { # write_sweep_marker <number> <signal> <run> [first-deferred-at] [mention] [attempt] [pending-kind] [run-at] [activity-at]
-  n="$1"; sig="$2"; run="${3:-}"; at="${4:-}"; mention="${5:-}"; att="${6:-}"; kind="${7:-}"; run_at="${8:-}"; activity_at="${9:-}"
+write_sweep_marker() { # write_sweep_marker <number> <signal> <run> [first-deferred-at] [mention] [attempt] [pending-kind] [run-at] [activity-at] [run-kind]
+  n="$1"; sig="$2"; run="${3:-}"; at="${4:-}"; mention="${5:-}"; att="${6:-}"; kind="${7:-}"; run_at="${8:-}"; activity_at="${9:-}"; run_kind="${10:-}"
   if [ "$run" = "$PENDING_RUN" ] && [ -z "$at" ]; then
     at=$(date -u +%s)
   fi
-  if ! sweep_cas_write "$SWEEP_KEY$n" sweep_marker_value "$sig" "$run" "$at" "$SWEEP_MARKER_PRESERVE_SLOTS" "$mention" "$att" "$kind" "$run_at" "$activity_at"; then
+  if ! sweep_cas_write "$SWEEP_KEY$n" sweep_marker_value "$sig" "$run" "$at" "$SWEEP_MARKER_PRESERVE_SLOTS" "$mention" "$att" "$kind" "$run_at" "$activity_at" "$run_kind"; then
     echo "::warning::could not record the triage checkpoint on #$n."
   fi
 }
@@ -1389,7 +1418,7 @@ on_label() { # on_label <event-json>
         write_retry_marker "$number" "$sig" "" "label"
       else
         if [ "$MARK_RUN" = "$PENDING_RUN" ]; then at="${MARK_AT:-0}"; else at=""; fi
-        write_sweep_marker "$number" "$sig" "$PENDING_RUN" "$at" "" "" "label"
+        write_sweep_marker "$number" "$sig" "$PENDING_RUN" "$at" "" "" "label" "" "" "label"
       fi
     fi
     exit 0
@@ -1398,7 +1427,7 @@ on_label() { # on_label <event-json>
     # Record the state that was answered and the run while it is in flight, so
     # the next sweep reads its outcome instead of trusting the 201 (#836).
     [ -n "$state" ] && { kv_put "$STATE_KEY$number" "$state" || true; }
-    if [ -n "$sig" ]; then write_sweep_marker "$number" "$sig" "$RUN_ID" "" "" "" "" "$RUN_AT"; fi
+    if [ -n "$sig" ]; then write_sweep_marker "$number" "$sig" "$RUN_ID" "" "" "" "" "$RUN_AT" "" "label"; fi
   else
     echo "::warning::#${number}'s label state stays unrecorded; a later label or the sweep retries."
     exit 1
@@ -1893,7 +1922,24 @@ process_one() { # process_one <number> <inflight> [scope_ok]
 
   read_sweep_marker "$n"
   read_retry_marker "$n"
-  prev_sig="$SIGNAL"; prev_run="$MARK_RUN"; prev_run_at="$MARK_RUN_AT"; prev_extra="$MARK_EXTRA"; prev_form="$MARK_FORM"; prev_at="$MARK_AT"; prev_attempt="$MARK_ATTEMPT"
+  prev_sig="$SIGNAL"; prev_run="$MARK_RUN"; prev_run_at="$MARK_RUN_AT"; prev_extra="$MARK_EXTRA"; prev_form="$MARK_FORM"; prev_at="$MARK_AT"; prev_attempt="$MARK_ATTEMPT"; prev_run_kind="$MARK_RUN_KIND"
+  # #1208: a run may correctly stop without writing when the activity is
+  # already answered. Judge its answer against the activity, not the run start.
+  # The checkpoint's `activity_at` belongs to `prev_sig`; a retry marker's
+  # `activity_at` belongs to `RETRY_SIGNAL`. Never carry an old episode's time
+  # into a different signal. A label dispatch has no `activity_at` (a label
+  # change is not part of `activity_signal`), so it falls back to the run start;
+  # otherwise an answer written before the label change could close it.
+  answered_since="$prev_run_at"; answered_strict=0
+  if [ "$prev_sig" = "$sig" ] && [ "$prev_run_kind" = "label" ]; then
+    : # A label review must be answered after its run starts, not after a comment.
+  elif [ "$prev_sig" = "$sig" ] && [ -n "$MARK_ACTIVITY_AT" ] \
+     && [ "$MARK_ACTIVITY_AT" != "$prev_run_at" ]; then
+    answered_since="$MARK_ACTIVITY_AT"; answered_strict=1
+  elif [ "$RETRY_SIGNAL" = "$sig" ] && [ -n "$RETRY_ACTIVITY_AT" ] \
+       && [ "$RETRY_ACTIVITY_AT" != "$prev_run_at" ]; then
+    answered_since="$RETRY_ACTIVITY_AT"; answered_strict=1
+  fi
   # A deferred `activity` dispatch on an issue that is already `ready` is moot:
   # `ready` ends the triage episode, so re-dispatching a payload-less run can
   # only mis-target another issue (#1194 → #1191). Finalise the checkpoint
@@ -1992,7 +2038,9 @@ process_one() { # process_one <number> <inflight> [scope_ok]
           ;;
         COMPLETED)
           # A side run (label dispatch) names no issue either, so it is trusted
-          # only when THIS issue shows a triage answer (#877 review).
+          # only when THIS issue shows a triage answer (#877 review). A label
+          # change is not in `activity_signal`, so use the main checkpoint's run
+          # start, never a comment/edit timestamp that predates the label.
           if [ "$(triage_answered "$n" "$prev_run_at")" = "1" ]; then
             slot_completed=1
           else
@@ -2029,7 +2077,7 @@ process_one() { # process_one <number> <inflight> [scope_ok]
           # it, because the sweep re-dispatches only when the signal changes. An
           # unanswered completed run is retried like an infra failure, bounded by
           # the same attempt cap.
-          if [ "$(triage_answered "$n" "$prev_run_at")" = "1" ]; then
+          if [ "$(triage_answered "$n" "$answered_since" "$answered_strict")" = "1" ]; then
             echo "#$n: run ${prev_run} completed."
             slot_completed=1
           elif [ "$prev_attempt" -ge "$ATTEMPT_MAX" ]; then
@@ -2076,18 +2124,47 @@ process_one() { # process_one <number> <inflight> [scope_ok]
     fi
   fi
 
-  # The activity needs a dispatch. Defer while the pool is full so a burst is not
-  # formed (#841): the next sweep picks the issue up, so nothing is lost. The
-  # checkpoint is a plain KV upsert, so re-writing the same `pending` value is
-  # harmless (no comment, no issue update time). The FIRST deferral time is kept
-  # across re-deferrals (K25, #872) so the sweep's FIFO order cannot be reset by
-  # a later activity change: an existing pending checkpoint keeps its `at` (a
-  # pre-`at` pending one counts as oldest, 0), while a first deferral stamps now.
-  # The attempt count is carried (explicitly), so a deferral does not restart the
-  # retry budget.
+  # The activity needs a dispatch. Compute the activity time before either the
+  # deferral or the dispatch writes it: a queued activity must carry the time of
+  # the activity it represents, or the run that eventually answers it will look
+  # stale against its own start (#1208 review).
+  dispatch_kind="activity"
+  case "$MARK_PENDING_KIND:$RETRY_KIND" in
+    *label*) dispatch_kind="label" ;;
+  esac
+  if [ "$prev_sig" = "$sig" ] && [ "$prev_run_kind" = "label" ]; then
+    dispatch_kind="label"
+  fi
+  dispatch_activity_at=""
+  if [ "$dispatch_kind" = "label" ]; then
+    # A label review has no activity time; never date it with a comment.
+    dispatch_activity_at=""
+  elif [ "$prev_sig" = "$sig" ] && [ -n "$MARK_ACTIVITY_AT" ]; then
+    dispatch_activity_at="$MARK_ACTIVITY_AT"
+  elif [ "$RETRY_SIGNAL" = "$sig" ] && [ -n "$RETRY_ACTIVITY_AT" ]; then
+    dispatch_activity_at="$RETRY_ACTIVITY_AT"
+  elif [ "$prev_sig" != "$sig" ] \
+       || { [ "$prev_run" = "$PENDING_RUN" ] && [ "$MARK_PENDING_KIND" = "activity" ]; }; then
+    current_activity_at=$(latest_activity_at "$n")
+    case "$current_activity_at" in '' | *[!0-9]*) current_activity_at=0 ;; esac
+    if [ "$current_activity_at" -gt 0 ]; then
+      dispatch_activity_at="$current_activity_at"
+    fi
+  fi
+  dispatch_run_kind=""
+  [ "$dispatch_kind" = "label" ] && dispatch_run_kind="label"
+
+  # Defer while the pool is full so a burst is not formed (#841): the next sweep
+  # picks the issue up, so nothing is lost. The checkpoint is a plain KV upsert,
+  # so re-writing the same `pending` value is harmless (no comment, no issue
+  # update time). The FIRST deferral time is kept across re-deferrals (K25, #872)
+  # so the sweep's FIFO order cannot be reset by a later activity change: an
+  # existing pending checkpoint keeps its `at` (a pre-`at` pending one counts as
+  # oldest, 0), while a first deferral stamps now. The attempt count is carried
+  # (explicitly), so a deferral does not restart the retry budget.
   if [ "$inflight" -ge "$MAX_INFLIGHT" ]; then
     if [ "$prev_run" = "$PENDING_RUN" ]; then at="${prev_at:-0}"; else at=""; fi
-    write_sweep_marker "$n" "$sig" "$PENDING_RUN" "$at" "" "$attempt_next" "activity"
+    write_sweep_marker "$n" "$sig" "$PENDING_RUN" "$at" "" "$attempt_next" "$dispatch_kind" "" "$dispatch_activity_at" "$dispatch_run_kind"
     echo "#$n: deferred, ${inflight} triage run(s) already in flight (MAX_INFLIGHT=$MAX_INFLIGHT)."
     return 3
   fi
@@ -2110,12 +2187,11 @@ process_one() { # process_one <number> <inflight> [scope_ok]
       retry_covered=1
       if [ "$RETRY_MENTION" = 1 ]; then dispatch_mention=1; fi
     fi
-    dispatch_activity_at="$RUN_AT"
-    if [ -n "$MARK_ACTIVITY_AT" ]; then dispatch_activity_at="$MARK_ACTIVITY_AT"; fi
-    if [ "$retry_covered" = 1 ] && [ -n "$RETRY_ACTIVITY_AT" ]; then
-      dispatch_activity_at="$RETRY_ACTIVITY_AT"
-    fi
-    write_sweep_marker "$n" "$sig" "$RUN_ID" "" "$dispatch_mention" "$attempt_next" "" "$RUN_AT" "$dispatch_activity_at"
+    # `dispatch_activity_at` was computed before the deferral check: only a
+    # marker that names THIS signal supplies it. An old episode's time must not
+    # be attached to the new hash (#1208 review). If it is empty, the run start
+    # remains the safe lower bound.
+    write_sweep_marker "$n" "$sig" "$RUN_ID" "" "$dispatch_mention" "$attempt_next" "" "$RUN_AT" "$dispatch_activity_at" "$dispatch_run_kind"
     # Consume the retry only after the checkpoint write succeeded; a failed write
     # must keep the deferral for the next sweep (#1195 review).
     if [ "$MARK_WRITE_OK" = 1 ] && [ "$retry_covered" = 1 ]; then
