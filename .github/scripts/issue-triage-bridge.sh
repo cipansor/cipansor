@@ -2123,7 +2123,10 @@ process_one() { # process_one <number> <inflight> [scope_ok]
   # the activity it represents, or the run that eventually answers it will look
   # stale against its own start (#1208 review).
   dispatch_activity_at=""
-  if [ "$prev_sig" = "$sig" ] && [ -n "$MARK_ACTIVITY_AT" ]; then
+  if [ "$MARK_PENDING_KIND" = "label" ] || [ "$RETRY_KIND" = "label" ]; then
+    # A label review has no activity time; never date it with a comment.
+    dispatch_activity_at=""
+  elif [ "$prev_sig" = "$sig" ] && [ -n "$MARK_ACTIVITY_AT" ]; then
     dispatch_activity_at="$MARK_ACTIVITY_AT"
   elif [ "$RETRY_SIGNAL" = "$sig" ] && [ -n "$RETRY_ACTIVITY_AT" ]; then
     dispatch_activity_at="$RETRY_ACTIVITY_AT"
