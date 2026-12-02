@@ -1676,6 +1676,7 @@ describe('issue-triage-bridge.sh --recover-ready', () => {
     expect(kv['triage-sweep-818']).toEqual({
       signal: signal('edited'),
       run: 'run-1',
+      run_kind: 'label',
       run_at: expect.any(Number),
     });
     expect(out).toContain('recovered on ready issues');
@@ -1727,6 +1728,7 @@ describe('issue-triage-bridge.sh --recover-ready', () => {
     expect(kv['triage-sweep-818']).toEqual({
       signal: signal('edited'),
       run: 'run-1',
+      run_kind: 'label',
       run_at: expect.any(Number),
     });
   });
@@ -4689,6 +4691,7 @@ describe('issue-triage-bridge.sh', () => {
       signal: signal('triaged'),
       run: 'run-1',
 
+      run_kind: 'label',
       run_at: expect.any(Number),
     });
   });
@@ -4712,6 +4715,7 @@ describe('issue-triage-bridge.sh', () => {
     expect(kv['triage-sweep-818']).toEqual({
       signal: signal('before'),
       run: 'run-1',
+      run_kind: 'label',
       run_at: expect.any(Number),
     });
     // ...not the post-dispatch edit, which would have hidden it.
@@ -5281,6 +5285,81 @@ describe('issue-triage-bridge.sh', () => {
     );
     expect(calls).toContain('DISPATCH');
     expect(kv['triage-sweep-818']).not.toHaveProperty('activity_at');
+  });
+
+  it('keeps a label retry a label when the pool is full', () => {
+    // A completed label run that wrote no answer must retry as a label. Marking
+    // the queued retry as activity lets a later sweep date it with an older
+    // comment, so an answer from before the label change closes the retry.
+    const runAt = Math.floor(Date.parse('2026-12-01T10:00:00Z') / 1000);
+    const bodyEdit = JSON.stringify({
+      data: {
+        repository: {
+          issue: {
+            createdAt: '2026-12-01T08:00:00Z',
+            userContentEdits: {
+              nodes: [{ editedAt: '2026-12-01T09:00:00Z' }],
+            },
+          },
+        },
+      },
+    });
+    const base = {
+      GH_STUB_SEARCH: '2026-10-14T02:14:15Z 818',
+      GH_STUB_BODY: 'triaged',
+      GH_STUB_BODY_EDIT_JSON: bodyEdit,
+      GH_STUB_TRIAGE_ANSWER: '1',
+      GH_STUB_TRIAGE_AT: '2026-12-01T09:15:00Z',
+    };
+    const labelCheckpoint = {
+      signal: signal('triaged'),
+      run: 'label-run',
+      run_at: runAt,
+      run_kind: 'label',
+    };
+
+    const deferred = runBridge(
+      {
+        ...base,
+        MAX_INFLIGHT: '1',
+        KV_SEED: { 'triage-sweep-818': labelCheckpoint },
+        CURL_STUB_RUNS:
+          '{"runs":[{"id":"label-run","status":"COMPLETED"},{"id":"other","status":"RUNNING"}]}',
+      },
+      ['--sweep']
+    );
+    expect(deferred.calls).not.toContain('DISPATCH');
+    expect(deferred.kv['triage-sweep-818']).toMatchObject({
+      run: 'pending',
+      run_kind: 'label',
+      extra: { pending: 'label' },
+    });
+    expect(deferred.kv['triage-sweep-818']).not.toHaveProperty('activity_at');
+
+    const dispatched = runBridge(
+      {
+        ...base,
+        KV_SEED: { 'triage-sweep-818': deferred.kv['triage-sweep-818'] },
+        CURL_STUB_RUNS: '{"runs":[]}',
+      },
+      ['--sweep']
+    );
+    expect(dispatched.calls).toContain('DISPATCH');
+    expect(dispatched.kv['triage-sweep-818']).toMatchObject({
+      run: 'run-1',
+      run_kind: 'label',
+    });
+    expect(dispatched.kv['triage-sweep-818']).not.toHaveProperty('activity_at');
+
+    const completed = runBridge(
+      {
+        ...base,
+        KV_SEED: { 'triage-sweep-818': dispatched.kv['triage-sweep-818'] },
+        CURL_STUB_RUNS: '{"runs":[{"id":"run-1","status":"COMPLETED"}]}',
+      },
+      ['--sweep']
+    );
+    expect(completed.calls).toContain('DISPATCH');
   });
 
   it('finalises a completed run whose issue carries only a contract-shaped triage comment', () => {
@@ -5885,6 +5964,7 @@ describe('issue-triage-bridge.sh', () => {
     expect(kv['triage-sweep-818']).toEqual({
       signal: signal('edited'),
       run: 'run-1',
+      run_kind: 'label',
       run_at: expect.any(Number),
     });
     expect(kv['triage-retry-818']).toBeUndefined();
@@ -5964,6 +6044,7 @@ describe('issue-triage-bridge.sh', () => {
     expect(drained.kv['triage-sweep-818']).toEqual({
       signal: signal('edited'),
       run: 'run-1',
+      run_kind: 'label',
       run_at: expect.any(Number),
     });
     expect(drained.kv['triage-retry-818']).toBeUndefined();
@@ -7264,6 +7345,7 @@ describe('issue-triage-bridge.sh', () => {
     expect(kv['triage-sweep-818']).toEqual({
       signal: signal('triaged'),
       run: 'run-1',
+      run_kind: 'label',
       run_at: expect.any(Number),
     });
     expect(kv['triage-state-818']).toBeUndefined();
