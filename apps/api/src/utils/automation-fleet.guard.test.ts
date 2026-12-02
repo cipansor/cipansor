@@ -5259,6 +5259,30 @@ describe('issue-triage-bridge.sh', () => {
     });
   });
 
+  it('does not carry activity time into a deferred label dispatch', () => {
+    // A label review is not activity; a stale activity_at on its pending
+    // checkpoint must not become its answer cutoff when it finally dispatches.
+    const { calls, kv } = runBridge(
+      {
+        GH_STUB_SEARCH: '2026-10-14T02:14:15Z 818',
+        GH_STUB_BODY: 'triaged',
+        KV_SEED: {
+          'triage-sweep-818': {
+            signal: signal('triaged'),
+            run: 'pending',
+            at: 0,
+            activity_at: 1796000000,
+            extra: { pending: 'label' },
+          },
+        },
+        CURL_STUB_RUNS: '{"runs":[]}',
+      },
+      ['--sweep']
+    );
+    expect(calls).toContain('DISPATCH');
+    expect(kv['triage-sweep-818']).not.toHaveProperty('activity_at');
+  });
+
   it('finalises a completed run whose issue carries only a contract-shaped triage comment', () => {
     // #877 review, "triase nonfinal sah memicu retry palsu": the writing
     // contract once asked only for a `## Triase` comment, so a comment written
