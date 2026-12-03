@@ -157,7 +157,10 @@ full-length commit SHA with a `# vX` comment (`github-actions-pinning.guard.test
 and keep every `overrides` floor in `pnpm-workspace.yaml` at or above the first
 fixed release of its advisory (`pnpm-supply-chain.guard.test.ts`, for the packages
 listed in its `MIN_OVERRIDES`). Both fail the
-Tests job. Details: [`docs/SDLC-FLOW.md`](docs/SDLC-FLOW.md) → "Rantai pasok CI".
+Tests job. Freshness is held at the automation layer: the npm entry in
+`.github/dependabot.yml` carries `cooldown.default-days: 3` because pnpm's own
+`minimumReleaseAge` is deliberately `0`, and `dependabot-images.guard.test.ts`
+keeps it there. Details: [`docs/SDLC-FLOW.md`](docs/SDLC-FLOW.md) → "Rantai pasok CI".
 
 ## Architecture standard (API module)
 

@@ -22,6 +22,11 @@ import { parse } from 'yaml';
  * It cannot prove Dependabot *ran*; that is the Dependabot tab on GitHub. It
  * proves the config gives it every surface to run on, and fails the moment a
  * new Dockerfile lands without a matching entry.
+ *
+ * It also guards the freshness control pnpm no longer provides: pnpm's
+ * `minimumReleaseAge` is deliberately `0` (a non-TTY resolution below the
+ * window fails hard), so the weekly npm PR — the one automated path that
+ * resolves fresh versions — must carry `cooldown.default-days` itself (#1169).
  */
 
 const ROOT = resolve(__dirname, '..', '..', '..', '..');
@@ -33,15 +38,27 @@ interface Update {
   schedule?: { interval?: string; day?: string; time?: string };
   groups?: Record<string, { 'update-types'?: string[]; patterns?: string[] }>;
   'open-pull-requests-limit'?: number;
+  cooldown?: { 'default-days'?: number };
+}
+
+const MIN_NPM_COOLDOWN_DAYS = 1;
+
+function parseUpdates(yamlText: string): Update[] {
+  const doc = parse(yamlText) as { version?: number; updates?: Update[] };
+  expect(doc?.version, 'dependabot.yml must declare `version: 2`').toBe(2);
+  return doc?.updates ?? [];
 }
 
 function dependabotUpdates(): Update[] {
-  const doc = parse(readFileSync(resolve(ROOT, '.github', 'dependabot.yml'), 'utf8')) as {
-    version?: number;
-    updates?: Update[];
-  };
-  expect(doc?.version, 'dependabot.yml must declare `version: 2`').toBe(2);
-  return doc?.updates ?? [];
+  return parseUpdates(readFileSync(resolve(ROOT, '.github', 'dependabot.yml'), 'utf8'));
+}
+
+/** npm entries whose cooldown is missing or shorter than the minimum. */
+function npmCooldownGaps(updates: Update[]): string[] {
+  return updates
+    .filter((update) => update['package-ecosystem'] === 'npm')
+    .filter((update) => (update.cooldown?.['default-days'] ?? 0) < MIN_NPM_COOLDOWN_DAYS)
+    .map((update) => `${update['package-ecosystem']} ${update.directory}`);
 }
 
 const IMAGE_ECOSYSTEMS = ['docker', 'docker-compose'];
@@ -144,5 +161,50 @@ describe('Dependabot watches the container images', () => {
       });
       expect(batched, `${where} does not batch minor+patch`).toBe(true);
     }
+  });
+});
+
+/**
+ * pnpm's own release quarantine is deliberately off (`minimumReleaseAge: 0`,
+ * see the reason in `pnpm-workspace.yaml`), so the weekly Dependabot npm PR —
+ * the one automated path that resolves fresh versions — must carry the delay
+ * itself. `cooldown.default-days` holds a release that many days before
+ * opening an update PR; security updates bypass it, so patched advisories are
+ * not delayed (#1169).
+ *
+ * The fixture case is the point: an assertion against today's file alone would
+ * pass for a check that reads nothing.
+ */
+describe('Dependabot holds fresh npm releases through a cooldown', () => {
+  it('gives every npm entry a cooldown of at least a day', () => {
+    const npm = dependabotUpdates().filter((update) => update['package-ecosystem'] === 'npm');
+    expect(npm.length, 'no npm entry to check').toBeGreaterThan(0);
+    expect(
+      npmCooldownGaps(npm),
+      'add `cooldown.default-days` to the npm entry in .github/dependabot.yml'
+    ).toEqual([]);
+  });
+
+  it('fails when the cooldown block is missing', () => {
+    const fixture = `
+version: 2
+updates:
+  - package-ecosystem: npm
+    directory: /
+`;
+    expect(npmCooldownGaps(parseUpdates(fixture))).toEqual(['npm /']);
+  });
+
+  it('accepts one day and rejects zero', () => {
+    const fixture = (days: number) => `
+version: 2
+updates:
+  - package-ecosystem: npm
+    directory: /
+    cooldown:
+      default-days: ${days}
+`;
+    expect(npmCooldownGaps(parseUpdates(fixture(1)))).toEqual([]);
+    expect(npmCooldownGaps(parseUpdates(fixture(0)))).toEqual(['npm /']);
   });
 });
