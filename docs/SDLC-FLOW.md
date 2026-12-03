@@ -746,7 +746,7 @@ issue`, dan approval tetap milik `Gerbang tinjau PR`.
 
 ## Rantai pasok CI
 
-Dua aturan menjaga rantai pasok CI; keduanya ditegakkan mesin, jadi
+Tiga aturan menjaga rantai pasok CI; ketiganya ditegakkan mesin, jadi
 pelanggarannya memerahkan job **Tests** — bukan sekadar konvensi.
 
 - **Action dipaku ke commit SHA penuh.** Setiap `uses:` pihak ketiga di
@@ -775,6 +775,16 @@ pelanggarannya memerahkan job **Tests** — bukan sekadar konvensi.
   Batas bawah boleh berbentuk rentang (`>=3.22.1 <4`); penjaga membaca batas
   bawahnya saja, karena batas atas adalah pernyataan pemanggil bahwa lini mayor
   paket itu tidak boleh berpindah.
+- **Karantina rilis npm ditegakkan Dependabot, bukan pnpm.** `minimumReleaseAge`
+  di `pnpm-workspace.yaml` sengaja `0`, bukan bawaan sehari pnpm 12: resolusi
+  non-TTY yang harus memilih versi lebih muda dari jendela gagal keras dengan
+  `ERR_PNPM_PACKAGE_MANAGER_MINIMUM_RELEASE_AGE_PROMPT`, dan CI memasang tanpa
+  TTY. Karena itu entri `package-ecosystem: npm` di `.github/dependabot.yml`
+  membawa `cooldown.default-days: 3` — Dependabot menahan rilis tiga hari
+  sebelum membuka PR pembaruan, dan update keamanan melewati jeda itu. Penjaganya
+  `apps/api/src/utils/dependabot-images.guard.test.ts`: ia mem-parse YAML, dan
+  fixture tanpa blok `cooldown` membuktikan penjaga benar-benar gagal. `pnpm add`
+  lokal tetap menerima rilis baru — sisa risiko yang diterima (#1169).
 
 ## Rilis & operasi
 

@@ -22,6 +22,12 @@ updates:
       day: monday
       time: '06:23'
     open-pull-requests-limit: 10
+    # Hold a release three days before offering it, so a broken or compromised
+    # publish is yanked before it can reach the lockfile. pnpm's own
+    # minimumReleaseAge is deliberately 0 (see pnpm-workspace.yaml); security
+    # updates bypass the cooldown.
+    cooldown:
+      default-days: 3
     groups:
       # Batch low-risk updates to keep PR noise down.
       minor-and-patch:
