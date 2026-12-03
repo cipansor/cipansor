@@ -11,16 +11,24 @@ import { resolve } from 'node:path';
  * against. Nothing failed, because nothing compared the two. This guard is
  * that comparison — when one moves, the other must move with it.
  *
- * Only the `image:` line is compared (the tag, not the registry); the
- * workflows pin `redis:<tag>` exactly as the compose file does.
+ * Only the tag is compared (not the registry, not the digest): the shipped
+ * compose image carries an `@sha256:…` digest while the workflow service stays
+ * on the tag (#1170), so the digest is stripped before comparing.
  */
 const ROOT = resolve(__dirname, '../../../..');
 const WORKFLOWS = ['.github/workflows/ci.yml', '.github/workflows/e2e-tests.yml'];
 
 const REDIS_IMAGE = /^\s*image:\s*(redis:[^\s#]+)\s*$/gm;
 
+/** `redis:8-alpine@sha256:…` → `redis:8-alpine`. */
+function tagOnly(image: string): string {
+  return image.split('@')[0];
+}
+
 function redisImages(file: string): string[] {
-  return [...readFileSync(resolve(ROOT, file), 'utf8').matchAll(REDIS_IMAGE)].map((m) => m[1]);
+  return [...readFileSync(resolve(ROOT, file), 'utf8').matchAll(REDIS_IMAGE)].map((m) =>
+    tagOnly(m[1])
+  );
 }
 
 describe('the redis image', () => {

@@ -10,7 +10,7 @@
 #   docker build --secret id=proxyca,src=<ca.crt> -f apps/api/Dockerfile -t cipansor-api .
 # In a normal network the secret is unused and the build works without it.
 
-FROM node:26-alpine AS base
+FROM node:26-alpine@sha256:0b8e30cad39525bc7475b098af04fae90f37a981945a51bc129288087ec9129f AS base
 ENV PNPM_HOME=/pnpm
 ENV PATH=$PNPM_HOME:$PATH
 ENV CI=true
