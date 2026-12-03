@@ -95,14 +95,18 @@ function BillDetailPageContent({
   const remainingAmount = bill
     ? Number(bill.amount) - Number(bill.paidAmount)
     : 0;
+  // The API accepts whole rupiah only; an old fractional bill is settled by
+  // paying its rounded balance (#1188).
+  const payableAmount = Math.round(remainingAmount);
 
   const handleCreatePayment = async () => {
-    if (paymentAmount <= 0) {
+    const amount = Math.round(paymentAmount);
+    if (amount <= 0) {
       toast.error("Jumlah pembayaran harus lebih dari 0");
       return;
     }
 
-    if (paymentAmount > remainingAmount) {
+    if (amount > payableAmount) {
       toast.error("Jumlah pembayaran melebihi sisa tagihan");
       return;
     }
@@ -110,7 +114,7 @@ function BillDetailPageContent({
     try {
       await createPaymentMutation.mutateAsync({
         billId: id,
-        amount: paymentAmount,
+        amount,
         paymentMethod,
         paymentDate,
         notes: paymentNotes || undefined,
@@ -225,14 +229,16 @@ function BillDetailPageContent({
                     <Input
                       id="amount"
                       type="number"
+                      min={1}
+                      step={1}
                       value={paymentAmount}
                       onChange={(e) => setPaymentAmount(Number(e.target.value))}
-                      max={remainingAmount}
+                      max={payableAmount}
                     />
                     <Button
                       variant="link"
                       className="h-auto p-0 text-xs"
-                      onClick={() => setPaymentAmount(remainingAmount)}
+                      onClick={() => setPaymentAmount(payableAmount)}
                     >
                       Bayar penuh ({formatCurrency(remainingAmount)})
                     </Button>

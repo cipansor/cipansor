@@ -182,6 +182,69 @@ describe('Finance Service Unit Tests', () => {
       expect(Number(createArgs.data.amount)).toBe(250000);
     });
 
+    it('rounds a percentage discount to whole rupiah, half up', async () => {
+      // 500.001 − 50% = 250.000,5 → 250.001, the same half-up rule the
+      // receipt's amount line uses (#1188).
+      vi.mocked(prisma.invoice.findFirst).mockResolvedValue(null);
+      vi.mocked(prisma.scholarshipRecipient.findMany).mockResolvedValue([
+        {
+          id: 'rec-1',
+          scholarship: {
+            discounts: [
+              {
+                componentId: 'pt-1',
+                discountType: 'PERCENTAGE',
+                discountValue: new Prisma.Decimal(50),
+              },
+            ],
+          },
+        },
+      ] as any);
+      vi.mocked(prisma.invoice.create).mockResolvedValue({ id: 'inv-4' } as any);
+      vi.mocked(notificationService.createNotification).mockResolvedValue({} as any);
+
+      await financeService.createInvoice({
+        amount: 500001,
+        dueDate: '2026-03-01',
+        studentId: 'stud-1',
+        paymentTypeId: 'pt-1',
+      } as any);
+
+      const createArgs = vi.mocked(prisma.invoice.create).mock.calls[0][0];
+      expect(Number(createArgs.data.amount)).toBe(250001);
+    });
+
+    it('rounds a fixed discount to whole rupiah, half up', async () => {
+      // 100.000 − 33.333,5 = 66.666,5 → 66.667.
+      vi.mocked(prisma.invoice.findFirst).mockResolvedValue(null);
+      vi.mocked(prisma.scholarshipRecipient.findMany).mockResolvedValue([
+        {
+          id: 'rec-1',
+          scholarship: {
+            discounts: [
+              {
+                componentId: 'pt-1',
+                discountType: 'FIXED',
+                discountValue: new Prisma.Decimal(33333.5),
+              },
+            ],
+          },
+        },
+      ] as any);
+      vi.mocked(prisma.invoice.create).mockResolvedValue({ id: 'inv-5' } as any);
+      vi.mocked(notificationService.createNotification).mockResolvedValue({} as any);
+
+      await financeService.createInvoice({
+        amount: 100000,
+        dueDate: '2026-03-01',
+        studentId: 'stud-1',
+        paymentTypeId: 'pt-1',
+      } as any);
+
+      const createArgs = vi.mocked(prisma.invoice.create).mock.calls[0][0];
+      expect(Number(createArgs.data.amount)).toBe(66667);
+    });
+
     it('stores a supplied deadline as the date-only value of the day it names', async () => {
       // A bill's deadline is a calendar day. `createInvoice` stores it at
       // midnight UTC — the form the monthly guard, the reminder window and the

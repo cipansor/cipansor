@@ -43,6 +43,74 @@ export function formatCurrency(
   return showPrefix ? `Rp ${formatted}` : formatted;
 }
 
+const SATUAN = [
+  "",
+  "Satu",
+  "Dua",
+  "Tiga",
+  "Empat",
+  "Lima",
+  "Enam",
+  "Tujuh",
+  "Delapan",
+  "Sembilan",
+  "Sepuluh",
+  "Sebelas",
+];
+
+const SKALA = ["", "Ribu", "Juta", "Miliar", "Triliun", "Kuadriliun"];
+
+function spell(n: number): string {
+  if (n < 12) return SATUAN[n];
+  if (n < 20) return `${SATUAN[n - 10]} Belas`;
+  if (n < 100) {
+    return joinWords([SATUAN[Math.floor(n / 10)], "Puluh", SATUAN[n % 10]]);
+  }
+  if (n < 200) return joinWords(["Seratus", spell(n - 100)]);
+  if (n < 1000) {
+    return joinWords([SATUAN[Math.floor(n / 100)], "Ratus", spell(n % 100)]);
+  }
+
+  const parts: string[] = [];
+  let rest = n;
+  for (let scale = 0; rest > 0 && scale < SKALA.length; scale++) {
+    const group = rest % 1000;
+    if (group > 0) {
+      // "Seribu", never "Satu Ribu"; every other scale says "Satu".
+      parts.unshift(
+        group === 1 && scale === 1
+          ? "Seribu"
+          : joinWords([spell(group), SKALA[scale]]),
+      );
+    }
+    rest = Math.floor(rest / 1000);
+  }
+  return parts.join(" ");
+}
+
+function joinWords(parts: string[]): string {
+  return parts.filter(Boolean).join(" ");
+}
+
+/**
+ * Amount in words, for the "Terbilang" line of a receipt.
+ *
+ * Rounds to whole rupiah first — half up, the rule `formatCurrency` and
+ * `Intl.NumberFormat` use — so the words always agree with the printed
+ * amount, and a fractional or zero value never leaks `undefined` (#1188).
+ * `Decimal(15,2)` tops out at 9.999.999.999.999,99, which rounds to ten
+ * trillion; the scale table covers that and beyond.
+ */
+export function terbilang(value: number): string {
+  if (!Number.isFinite(value)) return "Nol";
+
+  const angka = Math.round(value);
+  if (angka === 0) return "Nol";
+
+  const words = spell(Math.abs(angka));
+  return angka < 0 ? `Minus ${words}` : words;
+}
+
 /**
  * Format percentage
  */
