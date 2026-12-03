@@ -214,6 +214,15 @@ jobs:
       - name: Run E2E tests
         run: pnpm --filter web exec playwright test --project=chromium
 
+      # The skip ratchet: a skipped test that is not pinned in
+      # apps/web/scripts/e2e-report.baseline.json fails, and a pinned entry that
+      # is no longer skipped fails too, so the list may only shrink. Runs even
+      # when the suite failed; the script only checks stale entries on a run
+      # that finished (see e2e-report.mjs).
+      - name: Check the E2E skip ratchet
+        if: always()
+        run: node apps/web/scripts/e2e-report.mjs
+
       - name: Stop API
         if: always()
         run: '[ -f /tmp/api.pid ] && kill "$(cat /tmp/api.pid)" || true'
@@ -238,12 +247,33 @@ jobs:
 
       - name: Comment PR with test results
         # Cosmetic PR comment — never let it fail the gate (e.g. when an earlier
-        # step failed and no report was produced). v3 takes the JSON report file.
+        # step failed and no report was produced). One comment per PR: the
+        # marker is looked up and PATCHed instead of stacking a new comment on
+        # every run. GH_TOKEN prefers the cipansor-bot token (the pattern in
+        # docs-drift.yml, issue-claim.yml and acknowledge.yml), so the comment
+        # is attributed to the bot rather than github-actions.
         if: ${{ always() && github.event_name == 'pull_request' }}
         continue-on-error: true
-        uses: daun/playwright-report-comment@5359ae22f265fd2dfdb7744a0cc6614c5c3abde6 # v4
-        with:
-          report-file: apps/web/test-results/results.json
+        env:
+          GH_TOKEN: ${{ secrets.CIPANSOR_BOT_TOKEN || github.token }}
+          REPO: ${{ github.repository }}
+          PR: ${{ github.event.pull_request.number }}
+        run: |
+          node apps/web/scripts/e2e-report.mjs --comment > /tmp/e2e-comment.md
+          marker='<!-- e2e-report -->'
+          # Newest editable marker comment first, so a comment the token cannot
+          # edit does not make every run stack another notice.
+          ids=$(gh api --paginate "repos/$REPO/issues/$PR/comments?per_page=100" \
+            --jq ".[] | select(.body | contains(\"$marker\")) | .id" 2>/dev/null \
+            | awk '{ a[NR] = $0 } END { for (i = NR; i >= 1; i--) print a[i] }' || true)
+          for id in $ids; do
+            if gh api "repos/$REPO/issues/comments/$id" -X PATCH \
+              -f body="$(cat /tmp/e2e-comment.md)" >/dev/null 2>&1; then
+              echo "Updated E2E report comment $id."
+              exit 0
+            fi
+          done
+          gh pr comment "$PR" --repo "$REPO" --body-file /tmp/e2e-comment.md
 
   # Cross-browser coverage on main. Both engines are gates. WebKit became one in
   # #852 (its failures were real; a permanent red job under continue-on-error
@@ -435,6 +465,13 @@ jobs:
       # past what the ceiling can absorb fails the test.
       - name: Run E2E tests (${{ matrix.browser }})
         run: timeout --signal=TERM 2160 pnpm --filter web exec playwright test --project=${{ matrix.browser }} --max-failures=30
+
+      # Ratchet the project this job ran. On a run stopped by --max-failures the
+      # script skips the "no longer skipped" half, so it does not mistake tests
+      # the runner never reached for entries that should be removed.
+      - name: Check the E2E skip ratchet (${{ matrix.browser }})
+        if: always()
+        run: node apps/web/scripts/e2e-report.mjs
 
       - name: Stop API
         if: always()

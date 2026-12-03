@@ -34,6 +34,11 @@ export default defineConfig({
 
   /* Retry Strategy */
   retries: process.env.CI ? 2 : 1, // Retry once locally for flaky tests
+  // A test that fails and then passes on retry is not deterministic. Playwright
+  // reports it as "flaky" and, by default, still exits 0 — so the gate stayed
+  // green while a test proved it could fail (#1165). In CI a flaky test now
+  // fails the run; the report script names it for the PR comment.
+  failOnFlakyTests: !!process.env.CI,
 
   /* Timeouts - Optimized for faster execution */
   timeout: 30000, // 30s per test (reduced from 60s)
