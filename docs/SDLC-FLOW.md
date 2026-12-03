@@ -746,7 +746,7 @@ issue`, dan approval tetap milik `Gerbang tinjau PR`.
 
 ## Rantai pasok CI
 
-Dua aturan menjaga rantai pasok CI; keduanya ditegakkan mesin, jadi
+Tiga aturan menjaga rantai pasok CI; ketiganya ditegakkan mesin, jadi
 pelanggarannya memerahkan job **Tests** — bukan sekadar konvensi.
 
 - **Action dipaku ke commit SHA penuh.** Setiap `uses:` pihak ketiga di
@@ -775,6 +775,30 @@ pelanggarannya memerahkan job **Tests** — bukan sekadar konvensi.
   Batas bawah boleh berbentuk rentang (`>=3.22.1 <4`); penjaga membaca batas
   bawahnya saja, karena batas atas adalah pernyataan pemanggil bahwa lini mayor
   paket itu tidak boleh berpindah.
+- **Image yang dikirim dipaku ke digest.** Tiga `FROM` yang membangun artifact
+  (`apps/api/Dockerfile`, `apps/web/Dockerfile`,
+  `deploy/azure/nginx/Dockerfile`) dan dua image service di `docker-compose.yml`
+  (`db`, `redis`) memakai bentuk `image:tag@sha256:<64 hex>` — digest **index**
+  multi-arch, bukan digest manifest satu arsitektur. Tag tetap ditulis di
+  samping digest karena Dependabot membacanya untuk tahu rilis mana yang harus
+  digerakkan; digest tanpa tag tidak dihitung sebagai pin. Alasannya sama
+  dengan Action: tag dapat digeser, sehingga image yang dibangun minggu depan
+  bukan image yang diuji minggu ini, dan tidak ada bedanya di diff mana pun
+  (#1170). Service container workflow CI dan E2E sengaja **tetap tag**: image
+  itu bukan bagian artifact yang dikirim, dan Dependabot tidak menggerakkan
+  digest yang ditulis di berkas workflow. Penjaganya
+  `apps/api/src/utils/image-pinning.guard.test.ts`; ia mengabaikan `FROM <stage>`
+  (rujukan stage build, bukan image) dan baris `# syntax=docker/dockerfile:1`.
+
+**PostgreSQL: beda major antara compose dan CI — disengaja, bukan kelalaian.**
+`docker-compose.yml` menjalankan `postgres:19-alpine` (jalur "Recommended
+Method (Docker Compose)" di [`DEPLOYMENT.md`](DEPLOYMENT.md)), sedangkan service
+container CI dan E2E masih `postgres:16`. Commit `473664a8` menggerakkan compose
+saja, dan tidak ada penjaga yang membandingkan keduanya seperti
+`redis-image-consistency.guard.test.ts` membandingkan redis — jadi CI menguji
+PostgreSQL 16 sementara instalasi compose menjalankan 19. Ini dicatat sebagai
+keputusan sadar: menyelaraskannya adalah #1200, sedangkan #1170 hanya memaku
+digest tanpa mengubah tag atau versi image mana pun.
 
 ## Rilis & operasi
 
