@@ -157,10 +157,13 @@ function UploadProofDialog({
   const remaining = invoice
     ? Number(invoice.amount) - Number(invoice.paidAmount)
     : 0;
+  // Proofs are whole rupiah too; an old fractional bill is settled by paying
+  // its rounded balance (#1188).
+  const payable = Math.round(remaining);
 
   useEffect(() => {
     if (invoice) {
-      setAmount(String(remaining));
+      setAmount(String(payable));
       setFile(null);
       setReferenceNo("");
       setMethod("BANK_TRANSFER");
@@ -174,8 +177,8 @@ function UploadProofDialog({
       toast.error("Pilih berkas bukti pembayaran terlebih dahulu");
       return;
     }
-    const value = Number(amount);
-    if (!value || value <= 0 || value > remaining) {
+    const value = Math.round(Number(amount));
+    if (!value || value <= 0 || value > payable) {
       toast.error("Nominal harus di antara 1 dan sisa tagihan");
       return;
     }
@@ -228,6 +231,8 @@ function UploadProofDialog({
             <Input
               id="proof-amount"
               type="number"
+              min={1}
+              step={1}
               value={amount}
               onChange={(e) => setAmount(e.target.value)}
             />

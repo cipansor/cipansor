@@ -60,6 +60,46 @@ describe("payment receipt", () => {
     expect(screen.getByText(/Lima Ratus Ribu/)).toBeDefined();
   });
 
+  it("spells a fractional payment as the same whole rupiah it prints", async () => {
+    // A Payment.amount is Decimal(15,2); an old row with sen must not print
+    // "undefined", and its words must agree with the amount line (#1188).
+    usePayment.mockReturnValue({
+      data: { ...paymentFromApi("FINAL_APPROVED"), amount: "150000.5" },
+      isLoading: false,
+      error: null,
+    });
+    await renderReceipt();
+
+    expect(screen.getByText("Rp 150.001")).toBeDefined();
+    expect(
+      screen.getByText(/Seratus Lima Puluh Ribu Satu Rupiah/),
+    ).toBeDefined();
+    expect(screen.queryByText(/undefined/)).toBeNull();
+  });
+
+  it("prints Nol Rupiah for a zero payment", async () => {
+    usePayment.mockReturnValue({
+      data: { ...paymentFromApi("FINAL_APPROVED"), amount: "0" },
+      isLoading: false,
+      error: null,
+    });
+    await renderReceipt();
+
+    expect(screen.getByText(/Nol Rupiah/)).toBeDefined();
+  });
+
+  it("spells amounts up to the top of Decimal(15,2) instead of a blank line", async () => {
+    usePayment.mockReturnValue({
+      data: { ...paymentFromApi("FINAL_APPROVED"), amount: "9999999999999.99" },
+      isLoading: false,
+      error: null,
+    });
+    await renderReceipt();
+
+    expect(screen.getByText(/Sepuluh Triliun Rupiah/)).toBeDefined();
+    expect(screen.queryByText(/undefined/)).toBeNull();
+  });
+
   it.each(["PENDING_VERIFICATION", "TU_APPROVED", "REJECTED"] as const)(
     "does not issue a receipt for a proof that is %s",
     async (status) => {

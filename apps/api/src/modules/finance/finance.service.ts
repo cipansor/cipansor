@@ -189,6 +189,11 @@ export async function createInvoice(data: CreateInvoiceDto, tx?: Prisma.Transact
         }
       }
 
+      // The pesantren collects whole rupiah: a receipt prints no sen and
+      // `Intl` rounds half up, so the bill is rounded once, after every
+      // discount, to the rupiah the receipt will spell out (#1188).
+      finalAmount = finalAmount.toDecimalPlaces(0, Prisma.Decimal.ROUND_HALF_UP);
+
       invoice = await dbClient.invoice.create({
         data: {
           ...invoiceData,

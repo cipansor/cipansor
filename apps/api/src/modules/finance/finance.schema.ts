@@ -2,6 +2,13 @@ import { z } from 'zod';
 import { PaymentStatus, PaymentMethod } from '@prisma/client';
 import { partialUpdateSchema } from '@/lib/partial';
 
+/**
+ * Money the pesantren collects is whole rupiah: a receipt prints no sen, and
+ * `Intl` rounds half up, so a fractional amount would be stored as one value
+ * and printed as another (#1188).
+ */
+const rupiah = z.number().int('Amount must be a whole rupiah').positive('Amount must be positive');
+
 // =====================================
 // PAYMENT TYPE SCHEMAS
 // =====================================
@@ -11,7 +18,7 @@ export const createPaymentTypeSchema = z.object({
   name: z.string().min(2, 'Name must be at least 2 characters'),
   code: z.string().min(2, 'Code must be at least 2 characters'),
   description: z.string().optional(),
-  amount: z.number().positive('Amount must be positive'),
+  amount: rupiah,
   isRecurring: z.boolean().default(false),
   isActive: z.boolean().default(true),
   accountId: z.string().uuid('Invalid account ID').optional(),
@@ -46,7 +53,7 @@ const dueDateField = z.string().date('Invalid due date');
 export const createInvoiceSchema = z.object({
   studentId: z.string().uuid('Invalid student ID'),
   paymentTypeId: z.string().uuid('Invalid payment type ID'),
-  amount: z.number().positive('Amount must be positive'),
+  amount: rupiah,
   dueDate: dueDateField,
   period: z.string().optional(),
   notes: z.string().optional(),
@@ -61,7 +68,7 @@ export const createInvoiceSchema = z.object({
  */
 export const updateInvoiceSchema = z
   .object({
-    amount: z.number().positive().optional(),
+    amount: rupiah.optional(),
     dueDate: dueDateField.optional(),
     notes: z.string().optional(),
   })
@@ -94,7 +101,7 @@ export const financialSummaryQuerySchema = z.object({
 
 export const createPaymentSchema = z.object({
   invoiceId: z.string().uuid('Invalid invoice ID'),
-  amount: z.number().positive('Amount must be positive'),
+  amount: rupiah,
   method: z.nativeEnum(PaymentMethod),
   referenceNo: z.string().optional(),
   notes: z.string().optional(),
@@ -119,7 +126,7 @@ export type UpdateInvoiceDto = z.infer<typeof updateInvoiceSchema>;
 export type QueryInvoiceDto = z.infer<typeof queryInvoiceSchema>;
 
 export const submitPaymentProofSchema = z.object({
-  amount: z.number().positive('Amount must be positive'),
+  amount: rupiah,
   method: z.nativeEnum(PaymentMethod),
   referenceNo: z.string().max(100).optional(),
   proofUrl: z.string().url('Invalid proof URL'),
