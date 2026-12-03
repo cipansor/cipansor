@@ -382,6 +382,13 @@ export const transactionService = {
       const discount = roundMoney(new Prisma.Decimal(data.discount || 0));
       const total = roundMoney(subtotal.sub(discount));
 
+      // A discount is a reduction, never a payout: above the subtotal it would
+      // make the bill negative, which credits the wallet and reverses the
+      // revenue journal. Refuse before any write.
+      if (total.lessThan(0)) {
+        throw Errors.badRequest('Diskon melebihi subtotal transaksi');
+      }
+
       // Check wallet if payment method is WALLET
       let walletId: string | undefined;
       let paymentStatus = 'UNPAID';
@@ -753,8 +760,15 @@ export const transactionService = {
       }
 
       const unitId = transaction.unitId;
-      const paidAt = new Date();
       const amount = roundMoney(transaction.total);
+
+      // A bill stored before the create guard existed can still be negative;
+      // settling it would credit the wallet and reverse the revenue journal.
+      if (amount.lessThan(0)) {
+        throw Errors.badRequest('Total transaksi tidak boleh negatif');
+      }
+
+      const paidAt = new Date();
       let walletId: string | undefined;
 
       if (data.paymentMethod === 'WALLET') {
