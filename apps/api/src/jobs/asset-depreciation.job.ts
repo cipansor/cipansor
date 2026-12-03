@@ -87,7 +87,10 @@ export async function runMonthlyDepreciation(unitId?: string, executorId?: strin
           (year - asset.purchaseDate.getUTCFullYear()) * 12 +
           (month - asset.purchaseDate.getUTCMonth());
 
-        if (ageMonths > lifeMonths) {
+        // Depreciation starts the month after purchase, so the booked months are
+        // ageMonths = 1 … lifeMonths: exactly `lifeMonths` journals. A negative
+        // age (the job ran before the purchase month) is skipped too.
+        if (ageMonths < 1 || ageMonths > lifeMonths) {
           skippedCount++;
           continue;
         }
