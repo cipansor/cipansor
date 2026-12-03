@@ -306,3 +306,55 @@ describe('R1.37 — the security regressions that failed before the fix', () => 
     expect(payroll.payrollPeriodService.create).not.toHaveBeenCalled();
   });
 });
+
+/**
+ * #1187 — a malformed page/limit must be refused at the edge (400), not passed
+ * to Prisma as NaN (500), and limit is capped so one request cannot pull the
+ * whole salary/slip table.
+ */
+describe('#1187 — list pagination is validated at the edge', () => {
+  const LIST_ROUTES = [
+    ['slips', () => payroll.payrollService.list],
+    ['salaries', () => payroll.employeeSalaryService.list],
+    ['periods', () => payroll.payrollPeriodService.list],
+  ] as const;
+
+  it.each(LIST_ROUTES)('%s answers 400 for page=abc', async (path, service) => {
+    as('SUPER_ADMIN', null);
+    const res = await authed(request(app).get(`/payroll/${path}?page=abc&limit=abc`));
+    expect(res.status).toBe(400);
+    expect(res.body.error.code).toBe('VALIDATION_ERROR');
+    expect(service()).not.toHaveBeenCalled();
+  });
+
+  it.each(LIST_ROUTES)('%s answers 400 for limit=1000', async (path, service) => {
+    as('SUPER_ADMIN', null);
+    const res = await authed(request(app).get(`/payroll/${path}?limit=1000`));
+    expect(res.status).toBe(400);
+    expect(res.body.error.code).toBe('VALIDATION_ERROR');
+    expect(service()).not.toHaveBeenCalled();
+  });
+
+  it.each(LIST_ROUTES)(
+    '%s accepts limit=100 and forwards page/limit as numbers',
+    async (path, service) => {
+      as('SUPER_ADMIN', null);
+      const res = await authed(request(app).get(`/payroll/${path}?page=2&limit=100`));
+      expect(res.status).toBe(200);
+      expect(service()).toHaveBeenCalledWith(
+        expect.anything(),
+        expect.objectContaining({ page: 2, limit: 100 })
+      );
+    }
+  );
+
+  it('defaults to page 1 and limit 20', async () => {
+    as('SUPER_ADMIN', null);
+    const res = await authed(request(app).get('/payroll/slips'));
+    expect(res.status).toBe(200);
+    expect(payroll.payrollService.list).toHaveBeenCalledWith(
+      expect.anything(),
+      expect.objectContaining({ page: 1, limit: 20 })
+    );
+  });
+});
