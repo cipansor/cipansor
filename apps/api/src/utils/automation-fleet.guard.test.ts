@@ -2073,10 +2073,11 @@ describe('fleet contracts', () => {
     // Every automation that comments on, labels, closes or edits an issue or PR
     // must act as `cipansor-bot`. The `github-actions[bot]` identity is anonymous
     // and its writes are easy to mistake for the platform's; the fleet's account
-    // owns them. The two deterministic suites that *verify* rather than talk
-    // (`issue-label-sync` publishes a check run, `ci`/`e2e`/`deploy` only read
-    // state) keep the Actions token: a PAT in a fork-triggered `pull_request`
-    // event is not injectable, and a check run is not a comment.
+    // owns them. The deterministic suites that *verify* rather than talk
+    // (`issue-label-sync` publishes a check run, `ci`/`deploy` only read state)
+    // keep the Actions token: a PAT in a fork-triggered `pull_request` event is
+    // not injectable, and a check run is not a comment. `e2e-tests.yml` does
+    // comment, so it prefers the bot token but must fall back for fork PRs.
     const COMMUNICATORS = [
       'acknowledge.yml',
       'basmalah.yml',
@@ -2099,11 +2100,21 @@ describe('fleet contracts', () => {
     }
     // The secrets a `pull_request` event must not need stay on the Actions
     // token: a fork PR cannot see repository secrets.
-    for (const file of ['ci.yml', 'e2e-tests.yml', 'issue-label-sync.yml']) {
+    for (const file of ['ci.yml', 'issue-label-sync.yml']) {
       const wf = read(join(WORKFLOWS, file));
       expect(wf, file).toContain('github.token');
       expect(wf, file).not.toContain('CIPANSOR_BOT_TOKEN');
     }
+    // e2e-tests.yml comments the report from a `pull_request` event: it prefers
+    // the bot token but must keep the Actions-token fallback for fork PRs,
+    // where repository secrets are not delivered. Its `scope` job still reads
+    // state with the Actions token, so check the comment step, not the file.
+    const e2e = read(join(WORKFLOWS, 'e2e-tests.yml'));
+    const start = e2e.indexOf('name: Comment PR with test results');
+    const end = e2e.indexOf('e2e-cross-browser:', start);
+    const commentStep = e2e.slice(start, end === -1 ? undefined : end);
+    expect(commentStep).toContain('secrets.CIPANSOR_BOT_TOKEN || github.token');
+    expect(commentStep).not.toMatch(/GH_TOKEN:\s*\$\{\{\s*github\.token\s*\}\}/);
   });
 
   it('has the label guard read the whole event, not a truncated one', () => {

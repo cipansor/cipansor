@@ -115,6 +115,14 @@ the deployed site. The StrictMode unit test is what pins it.
   invalid), and RBAC per role. Prefer real API calls over `page.route` mocks.
   Radix triggers animate — on Firefox/WebKit under CI load, `click({ force: true })`
   once the element is visible avoids the flaky "element not stable" gate.
+- **Flaky and skipped tests are gated.** `playwright.config.ts` sets
+  `failOnFlakyTests` in CI, so a test that fails and then passes on retry fails
+  the run. `scripts/e2e-report.mjs` pins every skipped test, per browser, in
+  `scripts/e2e-report.baseline.json`: a new skip fails the gate, and a baseline
+  entry that is no longer skipped must be removed. Regenerate after a run with
+  `node scripts/e2e-report.mjs --update-baseline`; `--comment` renders the PR
+  report. Never widen the baseline to make a run green — fix the skip or remove
+  the test it hides.
 - **Unit/component tests:** `pnpm --filter web test` runs vitest with three
   projects (`apps/web/vitest.config.ts`): `unit` (jsdom + React Testing Library,
   `src/**`), `e2e-utils` and `scripts`. Shared hooks, utilities and components

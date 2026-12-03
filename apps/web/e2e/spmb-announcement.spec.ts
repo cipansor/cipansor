@@ -288,6 +288,15 @@ test.describe("Pengumuman SPMB di situs publik", () => {
     await page.goto("/profil");
     const dialog = page.getByTestId("spmb-announcement-dialog");
     await expect(dialog).toBeVisible({ timeout: 10_000 });
+    // The card slides in over 200 ms; a boundingBox read mid-animation reports
+    // a y still on its way up. Measure the settled card.
+    await dialog.evaluate(async (element) => {
+      await Promise.all(
+        element
+          .getAnimations({ subtree: true })
+          .map((animation) => animation.finished.catch(() => undefined)),
+      );
+    });
     const box = (await dialog.boundingBox())!;
     expect(box.y).toBeGreaterThan(900 / 2);
     expect(box.x).toBeLessThan(1280 / 2);
@@ -295,22 +304,35 @@ test.describe("Pengumuman SPMB di situs publik", () => {
     const hidden: string[] = [];
     for (let i = 0; i < 60; i++) {
       await page.keyboard.press("Tab");
-      const under = await page.evaluate(() => {
-        const el = document.activeElement as HTMLElement | null;
+      const under = await page.evaluate(async () => {
         const card = document.querySelector(
           '[data-testid="spmb-announcement-dialog"]',
         );
-        if (!el || !card || card.contains(el) || el === document.body)
-          return null;
-        const b = el.getBoundingClientRect();
-        const c = card.getBoundingClientRect();
-        const inside =
-          b.width > 0 &&
-          b.left >= c.left &&
-          b.right <= c.right &&
-          b.top >= c.top &&
-          b.bottom <= c.bottom;
-        return inside ? (el.innerText || el.tagName).slice(0, 40) : null;
+        if (!card) return null;
+        const deadline = performance.now() + 500;
+        for (;;) {
+          const el = document.activeElement as HTMLElement | null;
+          if (!el || card.contains(el) || el === document.body) return null;
+          const b = el.getBoundingClientRect();
+          const c = card.getBoundingClientRect();
+          const inside =
+            b.width > 0 &&
+            b.left >= c.left &&
+            b.right <= c.right &&
+            b.top >= c.top &&
+            b.bottom <= c.bottom;
+          // `useReserveBottom` scrolls the focused content clear of the card.
+          // Under load that scroll lands a frame or two after Tab; sampling at
+          // once recorded a link mid-scroll ("Kegiatan", WebKit, #1165). Wait
+          // for the settled position and report only an overlap still there.
+          if (!inside) return null;
+          if (performance.now() >= deadline) {
+            return (el.innerText || el.tagName).slice(0, 40);
+          }
+          await new Promise((resolve) =>
+            requestAnimationFrame(() => requestAnimationFrame(resolve)),
+          );
+        }
       });
       if (under) hidden.push(under);
     }
