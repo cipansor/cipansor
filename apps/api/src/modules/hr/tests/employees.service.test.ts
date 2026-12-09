@@ -15,10 +15,9 @@ vi.mock('../../../lib/prisma', () => ({
   },
 }));
 
-vi.mock('bcryptjs', () => ({
-  default: { hash: vi.fn().mockResolvedValue('hashed'), compare: vi.fn() },
-  hash: vi.fn().mockResolvedValue('hashed'),
-  compare: vi.fn(),
+vi.mock('../../../lib/password', () => ({
+  hashPassword: vi.fn(async () => 'hashed'),
+  comparePassword: vi.fn(),
 }));
 
 import { prisma } from '../../../lib/prisma';
@@ -462,8 +461,8 @@ describe('hr createEmployee', () => {
   });
 
   it('gives an employee created without a password a random one, never a fixed default', async () => {
-    const bcrypt = (await import('bcryptjs')).default as unknown as {
-      hash: ReturnType<typeof vi.fn>;
+    const password = (await import('../../../lib/password')) as unknown as {
+      hashPassword: ReturnType<typeof vi.fn>;
     };
     mocked.user.findUnique.mockResolvedValue(null);
     mocked.$transaction.mockImplementation(async (fn: (tx: unknown) => unknown) =>
@@ -479,9 +478,9 @@ describe('hr createEmployee', () => {
       admin
     );
 
-    const hashed = bcrypt.hash.mock.calls[0][0] as string;
-    expect(hashed).not.toBe('password123');
-    expect(hashed.length).toBeGreaterThanOrEqual(24);
+    const generated = password.hashPassword.mock.calls[0][0] as string;
+    expect(generated).not.toBe('password123');
+    expect(generated.length).toBeGreaterThanOrEqual(24);
   });
 });
 
