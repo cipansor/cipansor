@@ -65,6 +65,12 @@ const LOCAL_MIDNIGHT = /\.setHours\(\s*0\s*,\s*0\s*,\s*0\s*,\s*0\s*\)/;
 // `new Date(Date.UTC(...))` is not matched.
 const LOCAL_MONTH = /new\s+Date\(\s*[\w.$]+\.getFullYear\(\)\s*,\s*[\w.$]+\.getMonth\(\)/;
 
+// Another server-clock month start: `startOfMonth.setDate(1)` keeps the
+// current time-of-day and, on a UTC container, stays in the previous month
+// during 00:00–06:59 WIB on the 1st. A relative shift such as
+// `d.setDate(d.getDate() + 1)` is not matched.
+const LOCAL_MONTH_START = /\.setDate\(\s*1\s*\)/;
+
 // Scan the file as one code text, not line by line: a constructor split across
 // lines (`new Date(\n  now.getFullYear(),\n  now.getMonth() + i,\n  1\n)`) is
 // the same defect, and a per-line scan silently missed it.
@@ -96,6 +102,14 @@ describe('the dashboard bounds its day in WIB, not in the server clock', () => {
   it.each(MONTH_GUARDED)('%s buckets no month with the server clock', (path) => {
     const offenders = sourceFiles(path)
       .filter((file) => LOCAL_MONTH.test(codeText(file)))
+      .map((file) => relative(API, file));
+
+    expect(offenders).toEqual([]);
+  });
+
+  it.each(GUARDED)('%s starts no month with a local setDate(1)', (path) => {
+    const offenders = sourceFiles(path)
+      .filter((file) => LOCAL_MONTH_START.test(codeText(file)))
       .map((file) => relative(API, file));
 
     expect(offenders).toEqual([]);
@@ -146,5 +160,12 @@ describe('the dashboard bounds its day in WIB, not in the server clock', () => {
     ).toBe(true);
     // A month built on the UTC calendar is not the server's month.
     expect(LOCAL_MONTH.test('new Date(Date.UTC(year, month, 1))')).toBe(false);
+  });
+
+  it('the setDate(1) predicate catches a local month start, and spares a relative shift', () => {
+    expect(
+      LOCAL_MONTH_START.test('const startOfMonth = new Date();\nstartOfMonth.setDate(1);')
+    ).toBe(true);
+    expect(LOCAL_MONTH_START.test('d.setDate(d.getDate() + 1);')).toBe(false);
   });
 });
