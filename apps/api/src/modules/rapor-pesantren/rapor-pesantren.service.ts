@@ -25,6 +25,7 @@ import { createNotification } from '../notifications/notifications.service';
 import { nisForUnit, nisMapForUnit } from '@/utils/student-nis';
 import { assertStudentsWritable, assertUnitWritable, type WriteActor } from '@/utils/write-scope';
 import { mayWriteReportCardVia, teachingRelationReach } from '@/utils/teaching-relation';
+import { wibMonthKey } from '@/utils/wib';
 import { Errors } from '@/middleware/error';
 
 // =====================
@@ -778,7 +779,7 @@ export async function getAcademicSummary(
     entry.count += 1;
     subjectAgg.set(grade.subjectId, entry);
 
-    const month = grade.gradedAt.toISOString().slice(0, 7);
+    const month = wibMonthKey(grade.gradedAt);
     const monthEntry = monthAgg.get(month) ?? { total: 0, count: 0 };
     monthEntry.total += Number(grade.score);
     monthEntry.count += 1;
