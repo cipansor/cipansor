@@ -19,6 +19,8 @@ import {
   rewrapKeyMaterial,
   signPayload,
   verifySignature,
+  SCRYPT_PARAMS,
+  type EncryptedKeyMaterial,
   type SignablePayload,
 } from './esign';
 
@@ -42,8 +44,8 @@ function payload(over: Partial<SignablePayload> = {}): SignablePayload {
 }
 
 describe('kunci tanda tangan', () => {
-  it('membuat kunci Ed25519 dan menyegel kunci privat', () => {
-    const m = createKeyMaterial(PASS);
+  it('membuat kunci Ed25519 dan menyegel kunci privat', async () => {
+    const m = await createKeyMaterial(PASS);
     expect(m.algorithm).toBe(ESIGN_ALGORITHM);
     expect(m.publicKey.length).toBeGreaterThan(0);
     expect(m.encryptedPrivateKey.length).toBeGreaterThan(0);
@@ -51,23 +53,23 @@ describe('kunci tanda tangan', () => {
   });
 
   // The passphrase must leave no trace that could be attacked offline.
-  it('tidak menyimpan passphrase dalam bentuk apa pun', () => {
-    const m = createKeyMaterial(PASS);
+  it('tidak menyimpan passphrase dalam bentuk apa pun', async () => {
+    const m = await createKeyMaterial(PASS);
     const blob = JSON.stringify(m);
     expect(blob).not.toContain(PASS);
     // Nor any hash of it that could serve as a verification oracle.
     expect(Object.keys(m)).not.toContain('passphraseHash');
   });
 
-  it('dua kunci dengan passphrase sama tetap berbeda (salt acak)', () => {
-    const a = createKeyMaterial(PASS);
-    const b = createKeyMaterial(PASS);
+  it('dua kunci dengan passphrase sama tetap berbeda (salt acak)', async () => {
+    const a = await createKeyMaterial(PASS);
+    const b = await createKeyMaterial(PASS);
     expect(a.kdfSalt).not.toBe(b.kdfSalt);
     expect(a.publicKey).not.toBe(b.publicKey);
   });
 
-  it('menolak passphrase yang terlalu pendek', () => {
-    expect(() => createKeyMaterial('pendek')).toThrow(EsignError);
+  it('menolak passphrase yang terlalu pendek', async () => {
+    await expect(createKeyMaterial('pendek')).rejects.toThrow(EsignError);
     expect(() => assertPassphraseStrength('a'.repeat(MIN_PASSPHRASE_LENGTH))).not.toThrow();
     expect(() => assertPassphraseStrength('a'.repeat(MIN_PASSPHRASE_LENGTH - 1))).toThrow();
   });
@@ -79,17 +81,17 @@ describe('kunci tanda tangan', () => {
 });
 
 describe('menandatangani dan memverifikasi', () => {
-  it('tanda tangan yang sah terverifikasi', () => {
-    const m = createKeyMaterial(PASS);
+  it('tanda tangan yang sah terverifikasi', async () => {
+    const m = await createKeyMaterial(PASS);
     const p = payload();
-    const s = signPayload(m, PASS, p);
+    const s = await signPayload(m, PASS, p);
     expect(verifySignature(s.publicKey, s.signature, p)).toBe(true);
     expect(s.digest).toBe(digestOf(canonicalPayload(p)));
   });
 
-  it('passphrase salah tidak bisa menandatangani', () => {
-    const m = createKeyMaterial(PASS);
-    expect(() => signPayload(m, OTHER, payload())).toThrow(/Passphrase.*salah/i);
+  it('passphrase salah tidak bisa menandatangani', async () => {
+    const m = await createKeyMaterial(PASS);
+    await expect(signPayload(m, OTHER, payload())).rejects.toThrow(/Passphrase.*salah/i);
   });
 
   // The whole point of signing a digest rather than a number: altering the
@@ -102,42 +104,44 @@ describe('menandatangani dan memverifikasi', () => {
     ['jenis', { type: 'SURAT_TUGAS' }],
     ['tanggal', { date: new Date('2026-08-01T00:00:00Z') }],
     ['penanda tangan', { signerId: 'orang-lain' }],
-  ])('perubahan %s membatalkan tanda tangan', (_label, change) => {
-    const m = createKeyMaterial(PASS);
+  ])('perubahan %s membatalkan tanda tangan', async (_label, change) => {
+    const m = await createKeyMaterial(PASS);
     const original = payload();
-    const s = signPayload(m, PASS, original);
+    const s = await signPayload(m, PASS, original);
 
     const tampered = payload(change as Partial<SignablePayload>);
     expect(verifySignature(s.publicKey, s.signature, tampered)).toBe(false);
   });
 
-  it('kunci publik orang lain tidak memverifikasi', () => {
-    const mine = createKeyMaterial(PASS);
-    const theirs = createKeyMaterial(OTHER);
+  it('kunci publik orang lain tidak memverifikasi', async () => {
+    const mine = await createKeyMaterial(PASS);
+    const theirs = await createKeyMaterial(OTHER);
     const p = payload();
-    const s = signPayload(mine, PASS, p);
+    const s = await signPayload(mine, PASS, p);
     expect(verifySignature(theirs.publicKey, s.signature, p)).toBe(false);
   });
 
-  it('tanda tangan rusak/ngawur ditolak, tidak melempar', () => {
-    const m = createKeyMaterial(PASS);
+  it('tanda tangan rusak/ngawur ditolak, tidak melempar', async () => {
+    const m = await createKeyMaterial(PASS);
     const p = payload();
     expect(verifySignature(m.publicKey, 'bukan-base64-yang-sah!!', p)).toBe(false);
     expect(verifySignature('bukan-kunci', 'AAAA', p)).toBe(false);
   });
 
-  it('menyalin kunci publik ke hasil, agar tetap terverifikasi setelah rotasi', () => {
-    const m = createKeyMaterial(PASS);
-    const s = signPayload(m, PASS, payload());
+  it('menyalin kunci publik ke hasil, agar tetap terverifikasi setelah rotasi', async () => {
+    const m = await createKeyMaterial(PASS);
+    const s = await signPayload(m, PASS, payload());
     expect(s.publicKey).toBe(m.publicKey);
   });
 });
 
 describe('bentuk kanonik', () => {
-  it('ditandatangani dalam bentuk terkini (v2)', () => {
+  it('ditandatangani dalam bentuk terkini (v2)', async () => {
     expect(CURRENT_CANONICAL_VERSION).toBe(2);
     expect(canonicalPayload(payload()).startsWith('cipansor-esign/v2')).toBe(true);
-    expect(signPayload(createKeyMaterial(PASS), PASS, payload()).canonicalVersion).toBe(2);
+    expect(
+      (await signPayload(await createKeyMaterial(PASS), PASS, payload())).canonicalVersion
+    ).toBe(2);
   });
 
   /**
@@ -197,23 +201,90 @@ describe('bentuk kanonik', () => {
 });
 
 describe('ganti passphrase', () => {
-  it('kunci tetap sama sehingga surat lama tetap sah', () => {
-    const m = createKeyMaterial(PASS);
+  it('kunci tetap sama sehingga surat lama tetap sah', async () => {
+    const m = await createKeyMaterial(PASS);
     const p = payload();
-    const before = signPayload(m, PASS, p);
+    const before = await signPayload(m, PASS, p);
 
-    const rewrapped = rewrapKeyMaterial(m, PASS, OTHER);
+    const rewrapped = await rewrapKeyMaterial(m, PASS, OTHER);
     expect(rewrapped.publicKey).toBe(m.publicKey);
     expect(verifySignature(rewrapped.publicKey, before.signature, p)).toBe(true);
 
     // Passphrase lama tidak berlaku lagi; yang baru berlaku.
-    expect(() => signPayload(rewrapped, PASS, p)).toThrow(EsignError);
-    expect(() => signPayload(rewrapped, OTHER, p)).not.toThrow();
+    await expect(signPayload(rewrapped, PASS, p)).rejects.toThrow(EsignError);
+    await expect(signPayload(rewrapped, OTHER, p)).resolves.toBeDefined();
   });
 
-  it('menolak jika passphrase lama salah', () => {
-    const m = createKeyMaterial(PASS);
-    expect(() => rewrapKeyMaterial(m, 'salah-sekali-panjang', OTHER)).toThrow(EsignError);
+  it('menolak jika passphrase lama salah', async () => {
+    const m = await createKeyMaterial(PASS);
+    await expect(rewrapKeyMaterial(m, 'salah-sekali-panjang', OTHER)).rejects.toThrow(EsignError);
+  });
+});
+
+/**
+ * KDF kini async (#1204), tetapi byte kuncinya harus identik dengan jalur
+ * sinkron lama: `kdfSalt`, `kdfParams`, `authTag`, dan setiap tanda tangan yang
+ * sudah terbit bergantung pada byte yang sama persis.
+ */
+describe('kompatibilitas KDF async dengan kunci lama', () => {
+  it('kunci yang disegel async dapat dibuka dengan KEK turunan scryptSync', async () => {
+    const m = await createKeyMaterial(PASS);
+    const kek = crypto.scryptSync(
+      PASS.normalize('NFKC'),
+      Buffer.from(m.kdfSalt, 'base64'),
+      m.kdfParams.keylen,
+      {
+        N: m.kdfParams.N,
+        r: m.kdfParams.r,
+        p: m.kdfParams.p,
+        maxmem: 96 * 1024 * 1024,
+      }
+    );
+
+    const decipher = crypto.createDecipheriv('aes-256-gcm', kek, Buffer.from(m.iv, 'base64'));
+    decipher.setAuthTag(Buffer.from(m.authTag, 'base64'));
+    const der = Buffer.concat([
+      decipher.update(Buffer.from(m.encryptedPrivateKey, 'base64')),
+      decipher.final(),
+    ]);
+    const privateKey = crypto.createPrivateKey({ key: der, type: 'pkcs8', format: 'der' });
+    const spki = crypto.createPublicKey(privateKey).export({
+      type: 'spki',
+      format: 'der',
+    }) as Buffer;
+
+    expect(spki.toString('base64')).toBe(m.publicKey);
+  });
+
+  it('kunci yang disegel kode sinkron lama tetap dapat menandatangani', async () => {
+    // Persis bentuk `createKeyMaterial` sebelum #1204: scryptSync + AES-GCM.
+    const { publicKey, privateKey } = crypto.generateKeyPairSync('ed25519');
+    const privateDer = privateKey.export({ type: 'pkcs8', format: 'der' }) as Buffer;
+    const publicDer = publicKey.export({ type: 'spki', format: 'der' }) as Buffer;
+    const salt = crypto.randomBytes(16);
+    const iv = crypto.randomBytes(12);
+    const kek = crypto.scryptSync(PASS.normalize('NFKC'), salt, SCRYPT_PARAMS.keylen, {
+      N: SCRYPT_PARAMS.N,
+      r: SCRYPT_PARAMS.r,
+      p: SCRYPT_PARAMS.p,
+      maxmem: 96 * 1024 * 1024,
+    });
+    const cipher = crypto.createCipheriv('aes-256-gcm', kek, iv);
+    const sealed = Buffer.concat([cipher.update(privateDer), cipher.final()]);
+
+    const material: EncryptedKeyMaterial = {
+      algorithm: ESIGN_ALGORITHM,
+      publicKey: publicDer.toString('base64'),
+      encryptedPrivateKey: sealed.toString('base64'),
+      kdfSalt: salt.toString('base64'),
+      kdfParams: { ...SCRYPT_PARAMS },
+      iv: iv.toString('base64'),
+      authTag: cipher.getAuthTag().toString('base64'),
+    };
+
+    const p = payload();
+    const s = await signPayload(material, PASS, p);
+    expect(verifySignature(material.publicKey, s.signature, p)).toBe(true);
   });
 });
 
@@ -238,16 +309,16 @@ describe('perlindungan tebak passphrase', () => {
 });
 
 describe('sidik jari kunci publik', () => {
-  it('menghasilkan pasangan heksadesimal yang dapat dibandingkan manusia', () => {
-    const { fingerprint: fp } = createKeyMaterial(PASS);
+  it('menghasilkan pasangan heksadesimal yang dapat dibandingkan manusia', async () => {
+    const { fingerprint: fp } = await createKeyMaterial(PASS);
     // SHA-256 → 64 heksadesimal → 32 pasangan dipisah titik dua.
     expect(fp).toMatch(/^([0-9A-F]{2}:){31}[0-9A-F]{2}$/);
     expect(fp.split(':')).toHaveLength(32);
   });
 
-  it('stabil untuk kunci yang sama dan berbeda untuk kunci lain', () => {
-    const a = createKeyMaterial(PASS);
-    const b = createKeyMaterial(OTHER);
+  it('stabil untuk kunci yang sama dan berbeda untuk kunci lain', async () => {
+    const a = await createKeyMaterial(PASS);
+    const b = await createKeyMaterial(OTHER);
     expect(a.fingerprint).toBe(a.fingerprint);
     expect(a.fingerprint).not.toBe(b.fingerprint);
   });
@@ -282,7 +353,7 @@ describe('sidik jari kunci publik', () => {
    */
   it('createKeyMaterial tidak menghitung hash apa pun di badannya', () => {
     const source = readFileSync(resolve(__dirname, 'esign.ts'), 'utf8');
-    const start = source.indexOf('export function createKeyMaterial');
+    const start = source.indexOf('export async function createKeyMaterial');
     const end = source.indexOf('\n}\n', start);
     const body = source.slice(start, end);
     expect(body).not.toContain('createHash');

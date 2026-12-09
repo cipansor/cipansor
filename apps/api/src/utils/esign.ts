@@ -84,12 +84,25 @@ export class EsignError extends Error {
   }
 }
 
-function deriveKey(passphrase: string, salt: Buffer, params: ScryptParams): Buffer {
-  return crypto.scryptSync(passphrase.normalize('NFKC'), salt, params.keylen, {
-    N: params.N,
-    r: params.r,
-    p: params.p,
-    maxmem: SCRYPT_MAXMEM,
+/**
+ * Turunkan kunci pembuka (KEK) dengan scrypt.
+ *
+ * Memakai `crypto.scrypt` **async**, bukan `scryptSync`: scrypt memang mahal
+ * secara sengaja (~85 ms pada N=2^15), dan versi sinkron menahan seluruh event
+ * loop selama itu — satu tanda tangan menghentikan pelayanan seluruh proses API.
+ * Versi async menjalankannya di threadpool libuv sehingga byte kunci yang sama
+ * dihasilkan tanpa memblokir permintaan lain. Parameternya disimpan per kunci
+ * (`kdfParams`), jadi kunci lama tetap terbaca.
+ */
+function deriveKey(passphrase: string, salt: Buffer, params: ScryptParams): Promise<Buffer> {
+  return new Promise((resolve, reject) => {
+    crypto.scrypt(
+      passphrase.normalize('NFKC'),
+      salt,
+      params.keylen,
+      { N: params.N, r: params.r, p: params.p, maxmem: SCRYPT_MAXMEM },
+      (error, derivedKey) => (error ? reject(error) : resolve(derivedKey))
+    );
   });
 }
 
@@ -113,7 +126,7 @@ export function assertPassphraseStrength(passphrase: string): void {
 }
 
 /** Buat pasangan kunci baru dan kunci privatnya disegel dengan passphrase. */
-export function createKeyMaterial(passphrase: string): GeneratedKeyMaterial {
+export async function createKeyMaterial(passphrase: string): Promise<GeneratedKeyMaterial> {
   assertPassphraseStrength(passphrase);
 
   const { publicKey, privateKey } = crypto.generateKeyPairSync('ed25519');
@@ -122,7 +135,7 @@ export function createKeyMaterial(passphrase: string): GeneratedKeyMaterial {
 
   const salt = crypto.randomBytes(SALT_LENGTH);
   const iv = crypto.randomBytes(IV_LENGTH);
-  const kek = deriveKey(passphrase, salt, SCRYPT_PARAMS);
+  const kek = await deriveKey(passphrase, salt, SCRYPT_PARAMS);
 
   const cipher = crypto.createCipheriv(CIPHER, kek, iv);
   const sealed = Buffer.concat([cipher.update(privateDer), cipher.final()]);
@@ -150,11 +163,14 @@ export function createKeyMaterial(passphrase: string): GeneratedKeyMaterial {
  * Kegagalan autentikasi AES-GCM adalah satu-satunya penanda passphrase salah —
  * tidak ada perbandingan hash terpisah yang bisa dijadikan oracle.
  */
-function unsealPrivateKey(material: EncryptedKeyMaterial, passphrase: string): crypto.KeyObject {
+async function unsealPrivateKey(
+  material: EncryptedKeyMaterial,
+  passphrase: string
+): Promise<crypto.KeyObject> {
   const salt = Buffer.from(material.kdfSalt, 'base64');
   const iv = Buffer.from(material.iv, 'base64');
   const authTag = Buffer.from(material.authTag, 'base64');
-  const kek = deriveKey(passphrase, salt, material.kdfParams);
+  const kek = await deriveKey(passphrase, salt, material.kdfParams);
 
   try {
     const decipher = crypto.createDecipheriv(CIPHER, kek, iv);
@@ -170,18 +186,18 @@ function unsealPrivateKey(material: EncryptedKeyMaterial, passphrase: string): c
 }
 
 /** Ganti passphrase tanpa mengganti kunci — surat lama tetap terverifikasi. */
-export function rewrapKeyMaterial(
+export async function rewrapKeyMaterial(
   material: EncryptedKeyMaterial,
   currentPassphrase: string,
   nextPassphrase: string
-): EncryptedKeyMaterial {
+): Promise<EncryptedKeyMaterial> {
   assertPassphraseStrength(nextPassphrase);
-  const privateKey = unsealPrivateKey(material, currentPassphrase);
+  const privateKey = await unsealPrivateKey(material, currentPassphrase);
   const privateDer = privateKey.export({ type: 'pkcs8', format: 'der' }) as Buffer;
 
   const salt = crypto.randomBytes(SALT_LENGTH);
   const iv = crypto.randomBytes(IV_LENGTH);
-  const kek = deriveKey(nextPassphrase, salt, SCRYPT_PARAMS);
+  const kek = await deriveKey(nextPassphrase, salt, SCRYPT_PARAMS);
   const cipher = crypto.createCipheriv(CIPHER, kek, iv);
   const sealed = Buffer.concat([cipher.update(privateDer), cipher.final()]);
 
@@ -390,12 +406,12 @@ export interface SignResult {
 }
 
 /** Tandatangani naskah. Passphrase hanya hidup selama pemanggilan ini. */
-export function signPayload(
+export async function signPayload(
   material: EncryptedKeyMaterial,
   passphrase: string,
   payload: SignablePayload
-): SignResult {
-  const privateKey = unsealPrivateKey(material, passphrase);
+): Promise<SignResult> {
+  const privateKey = await unsealPrivateKey(material, passphrase);
   const canonical = canonicalPayload(payload, CURRENT_CANONICAL_VERSION);
   const signature = crypto.sign(null, Buffer.from(canonical, 'utf8'), privateKey);
 
@@ -445,12 +461,12 @@ export function verifySignature(
 }
 
 /** Tandatangani hash byte PDF secara langsung dengan Ed25519. */
-export function signPdfHash(
+export async function signPdfHash(
   material: EncryptedKeyMaterial,
   passphrase: string,
   pdfHashHex: string
-): string {
-  const privateKey = unsealPrivateKey(material, passphrase);
+): Promise<string> {
+  const privateKey = await unsealPrivateKey(material, passphrase);
   const signature = crypto.sign(null, Buffer.from(pdfHashHex, 'utf8'), privateKey);
   return signature.toString('base64');
 }
@@ -489,14 +505,14 @@ export function canonicalRevocation(r: RevocationStatement): string {
 }
 
 /** Tandatangani pernyataan pencabutan dengan kunci pencabutnya sendiri. */
-export function signRevocation(
+export async function signRevocation(
   material: EncryptedKeyMaterial,
   passphrase: string,
   statement: RevocationStatement
-): Omit<SignResult, 'canonicalVersion'> {
+): Promise<Omit<SignResult, 'canonicalVersion'>> {
   const canonical = canonicalRevocation(statement);
   const digest = digestOf(canonical);
-  const privateKey = unsealPrivateKey(material, passphrase);
+  const privateKey = await unsealPrivateKey(material, passphrase);
   const signature = crypto.sign(null, Buffer.from(canonical, 'utf8'), privateKey);
   return {
     algorithm: ESIGN_ALGORITHM,

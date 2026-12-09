@@ -853,7 +853,7 @@ export const EsignService = {
       throw Errors.badRequest('Anda sudah memiliki kunci tanda tangan yang aktif.');
     }
 
-    const material = createKeyMaterial(passphrase);
+    const material = await createKeyMaterial(passphrase);
     const days = approved.grantedDays ?? DEFAULT_VALIDITY_DAYS;
     const now = new Date();
 
@@ -909,7 +909,7 @@ export const EsignService = {
 
     let rewrapped;
     try {
-      rewrapped = rewrapKeyMaterial(toMaterial(key), currentPassphrase, newPassphrase);
+      rewrapped = await rewrapKeyMaterial(toMaterial(key), currentPassphrase, newPassphrase);
     } catch (error) {
       if (error instanceof EsignError) {
         await recordFailedAttempt(key.id, key.failedAttempts);
@@ -1200,7 +1200,7 @@ export const EsignService = {
 
     let signedRevocation;
     try {
-      signedRevocation = signRevocation(toMaterial(key!), passphrase, statement);
+      signedRevocation = await signRevocation(toMaterial(key!), passphrase, statement);
     } catch (error) {
       if (error instanceof EsignError) {
         await recordFailedAttempt(key!.id, key!.failedAttempts);
@@ -1453,7 +1453,7 @@ export const EsignService = {
 
     let signed;
     try {
-      signed = signPayload(toMaterial(key!), passphrase, payload);
+      signed = await signPayload(toMaterial(key!), passphrase, payload);
     } catch (error) {
       if (error instanceof EsignError) {
         await recordFailedAttempt(key!.id, key!.failedAttempts);
@@ -1646,7 +1646,17 @@ export const EsignService = {
             : LETTER_PDF_GENERATOR;
 
           const pdfHash = crypto.createHash('sha256').update(pdfBuffer).digest('hex');
-          const pdfSignature = signPdfHash(toMaterial(key!), passphrase, pdfHash);
+          /**
+           * KDF berjalan async, tetapi tetap di dalam transaksi ini.
+           *
+           * Sejak #1204 `signPdfHash` memakai `crypto.scrypt` async: ~86 ms pada
+           * N=2^15, dijalankan di threadpool sehingga tidak menahan event loop.
+           * Transaksi ini beranggaran 20 detik (`timeout` di bawah), jadi KDF
+           * memakai di bawah 0,5% darinya. Memindahkannya keluar berarti
+           * merender PDF sebelum transaksi dibuka — padahal rendering dan arsip
+           * byte-nya sengaja berada di dalam transaksi yang sama.
+           */
+          const pdfSignature = await signPdfHash(toMaterial(key!), passphrase, pdfHash);
 
           const withPdf = await tx.letterSignature.update({
             where: { id: signature.id },

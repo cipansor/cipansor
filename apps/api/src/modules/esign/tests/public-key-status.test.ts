@@ -1,4 +1,4 @@
-import { describe, it, expect, vi, beforeEach } from 'vitest';
+import { describe, it, expect, vi, beforeEach, beforeAll } from 'vitest';
 import { EsignService } from '../esign.service';
 import { prisma } from '@/lib/prisma';
 import { createKeyMaterial, normaliseFingerprint } from '@/utils/esign';
@@ -17,8 +17,10 @@ vi.mock('@/lib/prisma', () => ({
 const findUnique = vi.mocked(prisma.userSigningKey.findUnique);
 const findHistory = vi.mocked(prisma.signingKeyStatusRecord.findUnique);
 
-const MATERIAL = createKeyMaterial('kalimat-sandi-status-2026');
-const FP = MATERIAL.fingerprint;
+let FP: string;
+beforeAll(async () => {
+  FP = (await createKeyMaterial('kalimat-sandi-status-2026')).fingerprint;
+});
 const DAY = 24 * 60 * 60 * 1000;
 
 /**
