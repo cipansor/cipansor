@@ -94,12 +94,11 @@ export default function FacilitiesPage() {
 
   // Form states
   const [landForm, setLandForm] = useState({
-    name: "",
+    code: "",
     address: "",
     area: 0,
     ownership: "MILIK_SENDIRI" as LandOwnership,
     certificateNo: "",
-    nop: "",
     unitId: "",
     notes: "",
   });
@@ -111,8 +110,7 @@ export default function FacilitiesPage() {
     unitId: "",
     floors: 1,
     yearBuilt: new Date().getFullYear(),
-    length: 0,
-    width: 0,
+    buildingArea: 0,
     condition: "BAIK" as BuildingCondition,
     notes: "",
   });
@@ -132,7 +130,7 @@ export default function FacilitiesPage() {
     capacity: 0,
     length: 0,
     width: 0,
-    notes: "",
+    condition: "BAIK" as BuildingCondition,
   });
 
   // Data hooks
@@ -168,11 +166,11 @@ export default function FacilitiesPage() {
   // Land columns
   const landColumns: ColumnDef<Land>[] = [
     {
-      accessorKey: "name",
-      header: "Nama Tanah",
+      accessorKey: "code",
+      header: "Kode Tanah",
       cell: ({ row }) => (
         <div>
-          <div className="font-medium">{row.getValue("name")}</div>
+          <div className="font-medium">{row.getValue("code")}</div>
           {row.original.address && (
             <div className="text-sm text-muted-foreground">
               {row.original.address}
@@ -276,12 +274,12 @@ export default function FacilitiesPage() {
       cell: ({ row }) => <span>{row.getValue("floors")} lantai</span>,
     },
     {
-      accessorKey: "area",
+      accessorKey: "buildingArea",
       header: "Luas (m²)",
       cell: ({ row }) => (
         <span>
-          {row.original.area
-            ? `${Number(row.original.area).toLocaleString("id-ID")} m²`
+          {row.original.buildingArea
+            ? `${Number(row.original.buildingArea).toLocaleString("id-ID")} m²`
             : "-"}
         </span>
       ),
@@ -493,24 +491,30 @@ export default function FacilitiesPage() {
           toast.error("Pilih unit terlebih dahulu");
           return;
         }
+        if (!landForm.code.trim()) {
+          toast.error("Kode tanah wajib diisi");
+          return;
+        }
+        if (landForm.address.trim().length < 5) {
+          toast.error("Alamat minimal 5 karakter");
+          return;
+        }
         await createLand.mutateAsync({
-          name: landForm.name,
-          address: landForm.address || undefined,
+          code: landForm.code.trim(),
+          address: landForm.address.trim(),
           area: landForm.area,
           ownership: landForm.ownership,
           certificateNo: landForm.certificateNo || undefined,
-          nop: landForm.nop || undefined,
           unitId: landForm.unitId,
           notes: landForm.notes || undefined,
         });
         toast.success("Tanah berhasil ditambahkan");
         setLandForm({
-          name: "",
+          code: "",
           address: "",
           area: 0,
           ownership: "MILIK_SENDIRI",
           certificateNo: "",
-          nop: "",
           unitId: "",
           notes: "",
         });
@@ -519,15 +523,22 @@ export default function FacilitiesPage() {
           toast.error("Pilih tanah dan unit terlebih dahulu");
           return;
         }
+        if (!buildingForm.code.trim()) {
+          toast.error("Kode gedung wajib diisi");
+          return;
+        }
+        if (buildingForm.buildingArea <= 0) {
+          toast.error("Luas bangunan harus lebih dari 0");
+          return;
+        }
         await createBuilding.mutateAsync({
           name: buildingForm.name,
-          code: buildingForm.code || undefined,
+          code: buildingForm.code.trim(),
           landId: buildingForm.landId,
           unitId: buildingForm.unitId,
           floors: buildingForm.floors,
           yearBuilt: buildingForm.yearBuilt || undefined,
-          length: buildingForm.length || undefined,
-          width: buildingForm.width || undefined,
+          buildingArea: buildingForm.buildingArea,
           condition: buildingForm.condition,
           notes: buildingForm.notes || undefined,
         });
@@ -539,8 +550,7 @@ export default function FacilitiesPage() {
           unitId: "",
           floors: 1,
           yearBuilt: new Date().getFullYear(),
-          length: 0,
-          width: 0,
+          buildingArea: 0,
           condition: "BAIK",
           notes: "",
         });
@@ -557,16 +567,28 @@ export default function FacilitiesPage() {
           toast.error("Pilih gedung dan tipe ruang terlebih dahulu");
           return;
         }
+        if (!roomForm.code.trim()) {
+          toast.error("Kode ruangan wajib diisi");
+          return;
+        }
+        const unitId = buildings?.find(
+          (building) => building.id === roomForm.buildingId,
+        )?.unitId;
+        if (!unitId) {
+          toast.error("Unit gedung tidak ditemukan");
+          return;
+        }
         await createRoom.mutateAsync({
           name: roomForm.name,
-          code: roomForm.code || undefined,
+          code: roomForm.code.trim(),
+          unitId,
           buildingId: roomForm.buildingId,
           roomTypeId: roomForm.roomTypeId,
           floor: roomForm.floor,
           capacity: roomForm.capacity || undefined,
           length: roomForm.length || undefined,
           width: roomForm.width || undefined,
-          notes: roomForm.notes || undefined,
+          condition: roomForm.condition,
         });
         toast.success("Ruang berhasil ditambahkan");
         setRoomForm({
@@ -578,7 +600,7 @@ export default function FacilitiesPage() {
           capacity: 0,
           length: 0,
           width: 0,
-          notes: "",
+          condition: "BAIK",
         });
       }
       setIsAddDialogOpen(false);
@@ -752,13 +774,13 @@ export default function FacilitiesPage() {
                   {activeTab === "lands" && (
                     <div className="grid gap-4 py-4 max-h-[60vh] overflow-y-auto">
                       <div className="grid gap-2">
-                        <Label htmlFor="land-name">Nama Tanah *</Label>
+                        <Label htmlFor="land-code">Kode Tanah *</Label>
                         <Input
-                          id="land-name"
-                          placeholder="Masukkan nama tanah"
-                          value={landForm.name}
+                          id="land-code"
+                          placeholder="TNH-001"
+                          value={landForm.code}
                           onChange={(e) =>
-                            setLandForm({ ...landForm, name: e.target.value })
+                            setLandForm({ ...landForm, code: e.target.value })
                           }
                         />
                       </div>
@@ -818,7 +840,7 @@ export default function FacilitiesPage() {
                         </Select>
                       </div>
                       <div className="grid gap-2">
-                        <Label htmlFor="land-address">Alamat</Label>
+                        <Label htmlFor="land-address">Alamat *</Label>
                         <Textarea
                           id="land-address"
                           placeholder="Alamat tanah"
@@ -845,19 +867,6 @@ export default function FacilitiesPage() {
                           }
                         />
                       </div>
-                      <div className="grid gap-2">
-                        <Label htmlFor="land-nop">
-                          NOP (Nomor Objek Pajak)
-                        </Label>
-                        <Input
-                          id="land-nop"
-                          placeholder="NOP"
-                          value={landForm.nop}
-                          onChange={(e) =>
-                            setLandForm({ ...landForm, nop: e.target.value })
-                          }
-                        />
-                      </div>
                     </div>
                   )}
 
@@ -878,7 +887,7 @@ export default function FacilitiesPage() {
                         />
                       </div>
                       <div className="grid gap-2">
-                        <Label htmlFor="building-code">Kode Gedung</Label>
+                        <Label htmlFor="building-code">Kode Gedung *</Label>
                         <Input
                           id="building-code"
                           placeholder="GD001"
@@ -925,7 +934,7 @@ export default function FacilitiesPage() {
                           <SelectContent>
                             {lands?.map((land) => (
                               <SelectItem key={land.id} value={land.id}>
-                                {land.name}
+                                {land.code}
                               </SelectItem>
                             ))}
                           </SelectContent>
@@ -964,35 +973,22 @@ export default function FacilitiesPage() {
                           />
                         </div>
                       </div>
-                      <div className="grid grid-cols-2 gap-4">
-                        <div className="grid gap-2">
-                          <Label htmlFor="building-length">Panjang (m)</Label>
-                          <Input
-                            id="building-length"
-                            type="number"
-                            value={buildingForm.length || ""}
-                            onChange={(e) =>
-                              setBuildingForm({
-                                ...buildingForm,
-                                length: Number(e.target.value),
-                              })
-                            }
-                          />
-                        </div>
-                        <div className="grid gap-2">
-                          <Label htmlFor="building-width">Lebar (m)</Label>
-                          <Input
-                            id="building-width"
-                            type="number"
-                            value={buildingForm.width || ""}
-                            onChange={(e) =>
-                              setBuildingForm({
-                                ...buildingForm,
-                                width: Number(e.target.value),
-                              })
-                            }
-                          />
-                        </div>
+                      <div className="grid gap-2">
+                        <Label htmlFor="building-area">
+                          Luas Bangunan (m²) *
+                        </Label>
+                        <Input
+                          id="building-area"
+                          type="number"
+                          placeholder="0"
+                          value={buildingForm.buildingArea || ""}
+                          onChange={(e) =>
+                            setBuildingForm({
+                              ...buildingForm,
+                              buildingArea: Number(e.target.value),
+                            })
+                          }
+                        />
                       </div>
                       <div className="grid gap-2">
                         <Label>Kondisi *</Label>
@@ -1078,7 +1074,7 @@ export default function FacilitiesPage() {
                         />
                       </div>
                       <div className="grid gap-2">
-                        <Label htmlFor="room-code">Kode Ruang</Label>
+                        <Label htmlFor="room-code">Kode Ruang *</Label>
                         <Input
                           id="room-code"
                           placeholder="KLS-1A"
@@ -1190,6 +1186,26 @@ export default function FacilitiesPage() {
                           />
                         </div>
                       </div>
+                      <div className="grid gap-2">
+                        <Label>Kondisi *</Label>
+                        <Select
+                          value={roomForm.condition}
+                          onValueChange={(val: BuildingCondition) =>
+                            setRoomForm({ ...roomForm, condition: val })
+                          }
+                        >
+                          <SelectTrigger>
+                            <SelectValue />
+                          </SelectTrigger>
+                          <SelectContent>
+                            {BUILDING_CONDITION_TYPES.map((type) => (
+                              <SelectItem key={type.value} value={type.value}>
+                                {type.label}
+                              </SelectItem>
+                            ))}
+                          </SelectContent>
+                        </Select>
+                      </div>
                     </div>
                   )}
 
@@ -1254,7 +1270,7 @@ export default function FacilitiesPage() {
                     <SelectItem value="ALL">Semua Tanah</SelectItem>
                     {lands?.map((land) => (
                       <SelectItem key={land.id} value={land.id}>
-                        {land.name}
+                        {land.code}
                       </SelectItem>
                     ))}
                   </SelectContent>

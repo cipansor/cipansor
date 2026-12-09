@@ -25,13 +25,12 @@ export type BuildingCondition =
 
 export interface Land {
   id: string;
-  name: string;
-  address?: string;
+  code: string;
+  address: string;
   area: number;
   ownership: LandOwnership;
   certificateNo?: string;
   certificateDate?: string;
-  nop?: string;
   unitId: string;
   unit?: { id: string; name: string };
   notes?: string;
@@ -45,16 +44,14 @@ export interface Land {
 export interface Building {
   id: string;
   name: string;
-  code?: string;
+  code: string;
   landId: string;
   land?: Land;
   unitId: string;
   unit?: { id: string; name: string };
   floors: number;
   yearBuilt?: number;
-  length?: number;
-  width?: number;
-  area?: number;
+  buildingArea: number;
   condition: BuildingCondition;
   notes?: string;
   createdAt: string;
@@ -80,7 +77,8 @@ export interface RoomType {
 export interface FacilityRoom {
   id: string;
   name: string;
-  code?: string;
+  code: string;
+  unitId: string;
   buildingId: string;
   building?: Building;
   roomTypeId: string;
@@ -90,8 +88,8 @@ export interface FacilityRoom {
   length?: number;
   width?: number;
   area?: number;
+  condition: BuildingCondition;
   isActive: boolean;
-  notes?: string;
   createdAt: string;
   updatedAt: string;
 }
@@ -142,13 +140,12 @@ export function useLand(id: string) {
 }
 
 export interface CreateLandData {
-  name: string;
-  address?: string;
+  code: string;
+  address: string;
   area: number;
   ownership: LandOwnership;
   certificateNo?: string;
   certificateDate?: string;
-  nop?: string;
   unitId: string;
   notes?: string;
 }
@@ -249,13 +246,12 @@ export function useBuilding(id: string) {
 
 export interface CreateBuildingData {
   name: string;
-  code?: string;
+  code: string;
   landId: string;
   unitId: string;
   floors: number;
   yearBuilt?: number;
-  length?: number;
-  width?: number;
+  buildingArea: number;
   condition: BuildingCondition;
   notes?: string;
 }
@@ -429,14 +425,15 @@ export function useRoom(id: string) {
 
 export interface CreateRoomData {
   name: string;
-  code?: string;
+  code: string;
+  unitId: string;
   buildingId: string;
   roomTypeId: string;
   floor: number;
   capacity?: number;
   length?: number;
   width?: number;
-  notes?: string;
+  condition: BuildingCondition;
 }
 
 export function useCreateRoom() {
