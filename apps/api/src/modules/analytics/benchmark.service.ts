@@ -5,6 +5,7 @@
 
 import { prisma } from '@/lib/prisma';
 import { Prisma, AttendanceStatus } from '@prisma/client';
+import { wibDayEnd, wibDayStart, wibMonthYear } from '@/utils/wib';
 
 interface UnitMetrics {
   unitId: string;
@@ -385,9 +386,13 @@ export async function getYearOverYearComparison(unitId: string): Promise<{
   };
 }> {
   const now = new Date();
-  const currentYearStart = new Date(now.getFullYear(), 0, 1);
-  const previousYearStart = new Date(now.getFullYear() - 1, 0, 1);
-  const previousYearEnd = new Date(now.getFullYear() - 1, 11, 31);
+  // The comparison is a WIB calendar year: `new Date(y, 11, 31)` is midnight UTC
+  // on 31 December, so `lte` dropped the whole of that day from the timestamp
+  // columns, and `getFullYear()` read the UTC year for the first 7 hours of 1 January.
+  const { year } = wibMonthYear(now);
+  const currentYearStart = wibDayStart(`${year}-01-01`);
+  const previousYearStart = wibDayStart(`${year - 1}-01-01`);
+  const previousYearEnd = wibDayEnd(`${year - 1}-12-31`);
 
   const currentData = await compareUnitsPerformance({
     unitIds: [unitId],
