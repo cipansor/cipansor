@@ -1,4 +1,4 @@
-import { describe, it, expect, vi, beforeEach } from 'vitest';
+import { describe, it, expect, vi, beforeEach, beforeAll } from 'vitest';
 import { prisma } from '../../../lib/prisma';
 import { EsignService } from '../esign.service';
 import {
@@ -120,9 +120,15 @@ function verifiedIdentity(over: Record<string, unknown> = {}) {
   };
 }
 
+/** Bahan kunci dibuat sekali (scrypt mahal); tiap fixture memakai salinan. */
+let KEY_MATERIAL: Awaited<ReturnType<typeof createKeyMaterial>>;
+beforeAll(async () => {
+  KEY_MATERIAL = await createKeyMaterial(PASS);
+});
+
 /** Kunci aktif lengkap dengan bahan kriptografinya. */
 function activeKey(over: Record<string, unknown> = {}) {
-  const m = createKeyMaterial(PASS);
+  const m = KEY_MATERIAL;
   return {
     id: 'key-1',
     userId: 'ketua',
@@ -981,12 +987,12 @@ describe('menandatangani surat', () => {
 });
 
 describe('verifikasi publik', () => {
-  function signedFixture(
+  async function signedFixture(
     nature: string,
     content = 'Isi rahasia yang tidak boleh bocor.',
     authoringTrack: 'GENERATED' | 'UPLOADED' = 'GENERATED'
   ) {
-    const m = createKeyMaterial(PASS);
+    const m = await createKeyMaterial(PASS);
     const signedAt = new Date('2026-07-13T04:00:00Z');
     const payload: SignablePayload = {
       letterId: 'letter-1',
@@ -1000,7 +1006,7 @@ describe('verifikasi publik', () => {
       signerId: 'ketua',
       signedAt,
     };
-    const s = signPayload(m, PASS, payload);
+    const s = await signPayload(m, PASS, payload);
     return {
       material: m,
       fixture: {
@@ -1042,7 +1048,7 @@ describe('verifikasi publik', () => {
 
   it('surat asli terverifikasi', async () => {
     vi.mocked(prisma.letterSignature.findUnique).mockResolvedValue(
-      signedFixture('PUBLIC').fixture as any
+      (await signedFixture('PUBLIC')).fixture as any
     );
     const r: any = await EsignService.verifyByToken('tok');
     expect(r.found).toBe(true);
@@ -1054,8 +1060,8 @@ describe('verifikasi publik', () => {
     const pdfBuffer = Buffer.from('PDF Content for SHA-256 hash matching test');
     const pdfHash = crypto.createHash('sha256').update(pdfBuffer).digest('hex');
 
-    const { material, fixture } = signedFixture('PUBLIC');
-    const pdfSignature = signPdfHash(material, PASS, pdfHash);
+    const { material, fixture } = await signedFixture('PUBLIC');
+    const pdfSignature = await signPdfHash(material, PASS, pdfHash);
 
     const fullFixture = {
       ...fixture,
@@ -1102,7 +1108,7 @@ describe('verifikasi publik', () => {
       revokedByName: 'H. Endang Suryana',
     });
 
-    const { fixture } = signedFixture('PUBLIC');
+    const { fixture } = await signedFixture('PUBLIC');
     const revokedFixture = {
       ...fixture,
       verificationToken: 'tok-revoked',
@@ -1150,7 +1156,7 @@ describe('verifikasi publik', () => {
     'tidak pernah mengembalikan isi surat (sifat %s)',
     async (nature) => {
       vi.mocked(prisma.letterSignature.findUnique).mockResolvedValue(
-        signedFixture(nature).fixture as any
+        (await signedFixture(nature)).fixture as any
       );
       const r: any = await EsignService.verifyByToken('tok');
       expect(JSON.stringify(r)).not.toContain('Isi rahasia yang tidak boleh bocor');
@@ -1160,7 +1166,7 @@ describe('verifikasi publik', () => {
 
   it('perihal hanya ditampilkan untuk surat bersifat Biasa', async () => {
     vi.mocked(prisma.letterSignature.findUnique).mockResolvedValue(
-      signedFixture('PUBLIC').fixture as any
+      (await signedFixture('PUBLIC')).fixture as any
     );
     expect(((await EsignService.verifyByToken('tok')) as any).subject).toBe(
       'Perihal yang sensitif'
@@ -1168,7 +1174,7 @@ describe('verifikasi publik', () => {
 
     for (const nature of ['LIMITED', 'CONFIDENTIAL', 'STRICTLY_CONFIDENTIAL']) {
       vi.mocked(prisma.letterSignature.findUnique).mockResolvedValue(
-        signedFixture(nature).fixture as any
+        (await signedFixture(nature)).fixture as any
       );
       expect(((await EsignService.verifyByToken('tok')) as any).subject).toBeNull();
     }
@@ -1186,7 +1192,7 @@ describe('verifikasi publik', () => {
     'mengembalikan jalur penyusunan naskah (%s)',
     async (track) => {
       vi.mocked(prisma.letterSignature.findUnique).mockResolvedValue(
-        signedFixture('PUBLIC', 'Isi rahasia yang tidak boleh bocor.', track).fixture as any
+        (await signedFixture('PUBLIC', 'Isi rahasia yang tidak boleh bocor.', track)).fixture as any
       );
       const r: any = await EsignService.verifyByToken('tok');
       expect(r.letter.authoringTrack).toBe(track);
@@ -1206,7 +1212,8 @@ describe('verifikasi publik', () => {
     'jalur penyusunan tetap disebut walau perihalnya disembunyikan (sifat %s)',
     async (nature) => {
       vi.mocked(prisma.letterSignature.findUnique).mockResolvedValue(
-        signedFixture(nature, 'Isi rahasia yang tidak boleh bocor.', 'UPLOADED').fixture as any
+        (await signedFixture(nature, 'Isi rahasia yang tidak boleh bocor.', 'UPLOADED'))
+          .fixture as any
       );
       const r: any = await EsignService.verifyByToken('tok');
       expect(r.letter.subject).toBeNull();
@@ -1215,7 +1222,7 @@ describe('verifikasi publik', () => {
   );
 
   it('naskah yang diubah setelah ditandatangani tidak lagi sah', async () => {
-    const { fixture } = signedFixture('PUBLIC');
+    const { fixture } = await signedFixture('PUBLIC');
     fixture.letter.content = 'Isi yang sudah diubah diam-diam.';
     vi.mocked(prisma.letterSignature.findUnique).mockResolvedValue(fixture as any);
 
@@ -1225,7 +1232,7 @@ describe('verifikasi publik', () => {
   });
 
   it('tanda tangan yang dicabut tidak sah walau naskahnya utuh', async () => {
-    const { fixture } = signedFixture('PUBLIC');
+    const { fixture } = await signedFixture('PUBLIC');
     fixture.revokedAt = new Date();
     fixture.revokedReason = 'Diterbitkan keliru';
     vi.mocked(prisma.letterSignature.findUnique).mockResolvedValue(fixture as any);
