@@ -4,7 +4,16 @@ import { Prisma, ViolationType } from '@prisma/client';
 import { seesAllUnits } from '@/utils/resolve-unit-id';
 import { assertMayWrite, classAccess, notFound, studentAccess, viewerOf } from './homeroom.access';
 import type { HomeroomNote, HomeroomNoteInput } from '@cipansor/shared';
-import { wibDayOf } from '@/utils/wib';
+import {
+  dayDate,
+  shiftWibDay,
+  todayWib,
+  utcMonthRange,
+  wibDayOf,
+  wibDayStart,
+  wibMonthYear,
+  wibWeekday,
+} from '@/utils/wib';
 
 const DAY_MS = 24 * 60 * 60 * 1000;
 
@@ -133,16 +142,18 @@ export class HomeroomService {
 
     const studentIds = classData.enrollments.map((e) => e.studentId);
 
-    // 1. Attendance Summary (Current Month)
-    const now = new Date();
-    const monthStart = new Date(now.getFullYear(), now.getMonth(), 1);
-    const monthEnd = new Date(now.getFullYear(), now.getMonth() + 1, 0);
+    // 1. Attendance Summary (Current Month) — the WIB month, not the server's.
+    // The UTC clock is still on the previous month for the first seven hours of
+    // the 1st, and `Attendance.date` is date-only (midnight UTC), so the bounds
+    // are the stored form of the WIB month's days.
+    const { year, month } = wibMonthYear(new Date());
+    const { start: monthStart, end: monthEnd } = utcMonthRange(year, month);
 
     const attendanceSummary = await prisma.attendance.groupBy({
       by: ['status'],
       where: {
         classId,
-        date: { gte: monthStart, lte: monthEnd },
+        date: { gte: monthStart, lt: monthEnd },
       },
       _count: { status: true },
     });
@@ -651,10 +662,17 @@ export class HomeroomService {
     }
     const studentIds = [...studentToClass.keys()];
 
-    const thirtyDaysAgo = new Date();
-    thirtyDaysAgo.setDate(thirtyDaysAgo.getDate() - 30);
-    const ninetyDaysAgo = new Date();
-    ninetyDaysAgo.setDate(ninetyDaysAgo.getDate() - 90);
+    // Every window is the WIB calendar's, not the server clock's: the UTC
+    // container is still on yesterday's date for the first seven hours of a
+    // WIB day, which shifted each 30/90-day bound and the weekday count by a
+    // day. `Attendance.date` is date-only (midnight UTC); the others are
+    // timestamps, so they bound the WIB day's first instant.
+    const today = todayWib();
+    const thirtyDayWindow = shiftWibDay(today, -29); // 30 days, today included
+    const ninetyDayWindow = shiftWibDay(today, -89);
+    const thirtyDaysAgoDate = dayDate(thirtyDayWindow);
+    const thirtyDaysAgo = wibDayStart(thirtyDayWindow);
+    const ninetyDaysAgo = wibDayStart(ninetyDayWindow);
 
     const [
       attendanceByStatus,
@@ -666,12 +684,12 @@ export class HomeroomService {
     ] = await Promise.all([
       prisma.attendance.groupBy({
         by: ['classId', 'status'],
-        where: { classId: { in: classIds }, date: { gte: thirtyDaysAgo } },
+        where: { classId: { in: classIds }, date: { gte: thirtyDaysAgoDate } },
         _count: { id: true },
       }),
       prisma.attendance.groupBy({
         by: ['classId', 'date'],
-        where: { classId: { in: classIds }, date: { gte: thirtyDaysAgo } },
+        where: { classId: { in: classIds }, date: { gte: thirtyDaysAgoDate } },
         _count: { id: true },
       }),
       prisma.grade.groupBy({
@@ -699,9 +717,7 @@ export class HomeroomService {
     // Weekdays in the last 30 days = expected school days for recording discipline
     let weekdays = 0;
     for (let i = 0; i < 30; i++) {
-      const d = new Date();
-      d.setDate(d.getDate() - i);
-      const day = d.getDay();
+      const day = wibWeekday(shiftWibDay(today, -i));
       if (day !== 0 && day !== 6) weekdays++;
     }
 
