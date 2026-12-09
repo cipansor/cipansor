@@ -1,4 +1,5 @@
 import { prisma } from '@/lib/prisma';
+import { Errors } from '@/middleware/error';
 import { Prisma, BuildingCondition } from '@prisma/client';
 import {
   ListLandsQuery,
@@ -112,11 +113,14 @@ export async function updateLand(id: string, data: UpdateLandInput) {
 }
 
 export async function deleteLand(id: string) {
-  // Check if land has buildings
-  const buildingCount = await prisma.building.count({ where: { landId: id } });
+  const land = await prisma.land.findUnique({
+    where: { id },
+    select: { _count: { select: { buildings: true } } },
+  });
+  const buildingCount = land?._count.buildings ?? 0;
   if (buildingCount > 0) {
-    throw new Error(
-      'Tidak dapat menghapus tanah yang memiliki bangunan. Hapus bangunan terlebih dahulu.'
+    throw Errors.conflict(
+      `Tidak dapat menghapus tanah yang memiliki ${buildingCount} bangunan. Hapus bangunan terlebih dahulu.`
     );
   }
 
@@ -392,6 +396,16 @@ export async function updateRoom(id: string, data: UpdateRoomInput) {
 }
 
 export async function deleteRoom(id: string) {
+  const [assetCount, complaintCount] = await Promise.all([
+    prisma.asset.count({ where: { roomId: id } }),
+    prisma.complaint.count({ where: { roomId: id } }),
+  ]);
+  if (assetCount > 0 || complaintCount > 0) {
+    throw Errors.conflict(
+      `Tidak dapat menghapus ruangan yang masih dirujuk oleh ${assetCount} aset dan ${complaintCount} keluhan. Pindahkan atau hapus rujukan tersebut terlebih dahulu.`
+    );
+  }
+
   return prisma.facilityRoom.delete({ where: { id } });
 }
 
