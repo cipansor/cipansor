@@ -1,6 +1,13 @@
 import { prisma } from '@/lib/prisma';
 import { Prisma, Gender } from '@prisma/client';
-import { todayWib, wibDayEnd, wibDayStart, wibMonthRange, wibMonthYear } from '@/utils/wib';
+import {
+  todayWib,
+  wibDayEnd,
+  wibDayStart,
+  wibMonthRange,
+  wibMonthYear,
+  wibYearBounds,
+} from '@/utils/wib';
 
 import type {
   DashboardSummary,
@@ -144,6 +151,13 @@ export async function getDashboardStats(unitId?: string): Promise<DashboardSumma
 
 export async function getStudentStats(unitId?: string): Promise<StudentStatistics> {
   const unitFilter = unitId ? { unitId } : {};
+  // "Bulan ini" and "tahun ini" are calendar periods on the pesantren's clock.
+  // On the UTC container the server month/year starts up to seven hours late,
+  // so the 1st-morning read counted the previous month's santri.
+  const now = new Date();
+  const { year, month } = wibMonthYear(now);
+  const startOfMonth = wibMonthRange(year, month).start;
+  const startOfYear = wibYearBounds(now).start;
 
   const [byStatus, byGender, byUnit, enrollmentTrendRaw, activeStudents, graduatedThisYear] =
     await Promise.all([
@@ -181,7 +195,7 @@ export async function getStudentStats(unitId?: string): Promise<StudentStatistic
           // "alumni tahun ini" permanen nol. Cacat yang sama keluarganya dengan
           // 39 penyaring huruf besar di PR ini: satu fakta, beberapa ejaan.
           status: STUDENT_STATUS.ALUMNI,
-          updatedAt: { gte: new Date(new Date().getFullYear(), 0, 1) },
+          updatedAt: { gte: startOfYear },
         },
       }),
     ]);
@@ -195,9 +209,6 @@ export async function getStudentStats(unitId?: string): Promise<StudentStatistic
 
   const totalStudents = byStatus.reduce((acc, curr) => acc + curr._count, 0);
 
-  // Approximate "new students this month"
-  const startOfMonth = new Date();
-  startOfMonth.setDate(1);
   const newStudentsThisMonth = await prisma.student.count({
     where: {
       ...unitFilter,
