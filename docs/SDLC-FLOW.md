@@ -746,7 +746,7 @@ issue`, dan approval tetap milik `Gerbang tinjau PR`.
 
 ## Rantai pasok CI
 
-Dua aturan menjaga rantai pasok CI; keduanya ditegakkan mesin, jadi
+Tiga aturan menjaga rantai pasok CI; ketiganya ditegakkan mesin, jadi
 pelanggarannya memerahkan job **Tests** — bukan sekadar konvensi.
 
 - **Action dipaku ke commit SHA penuh.** Setiap `uses:` pihak ketiga di
@@ -775,6 +775,17 @@ pelanggarannya memerahkan job **Tests** — bukan sekadar konvensi.
   Batas bawah boleh berbentuk rentang (`>=3.22.1 <4`); penjaga membaca batas
   bawahnya saja, karena batas atas adalah pernyataan pemanggil bahwa lini mayor
   paket itu tidak boleh berpindah.
+- **Image PostgreSQL di CI/E2E = image di `docker-compose.yml`.** Service
+  container `postgres` di `.github/workflows/ci.yml` dan
+  `.github/workflows/e2e-tests.yml` harus memakai tag yang sama dengan
+  `docker-compose.yml` (jalur "Recommended Method (Docker Compose)" di
+  [`DEPLOYMENT.md`](DEPLOYMENT.md)). Commit `473664a8` menggerakkan compose ke
+  `postgres:19-alpine` saja, sehingga CI dan E2E menguji PostgreSQL 16 sementara
+  instalasi menjalankan 19 — tiga major di belakang, dan tidak ada yang merah.
+  Yang dibandingkan hanya tag (`postgres:<tag>`), bukan registry atau digest,
+  sehingga penjaga tetap benar bila image compose kelak dipaku `@sha256:…`
+  (#1170) sementara service workflow tetap tag. Penjaganya
+  `apps/api/src/utils/postgres-image-consistency.guard.test.ts`.
 
 ## Rilis & operasi
 
