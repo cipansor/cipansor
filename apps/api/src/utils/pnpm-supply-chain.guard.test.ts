@@ -66,10 +66,14 @@ const MUST_ALLOW = [
  */
 const MIN_OVERRIDES: Record<string, string> = {
   'body-parser': '2.4.0', // GHSA-27r3-jxmh-p828 — DoS via trailing bytes (high)
-  dompurify: '3.4.17', // GHSA-cg2g-xh64-v4q7 (critical) + GHSA-mrv2-3pqr-j5jr (high)
+  dompurify: '3.5.0', // GHSA-hrxw-jjj6-2g2j — SAFE_FOR_TEMPLATES bypass (high)
   effect: '3.22.1', // GHSA-7589-6fvf-x4pw — ReDoS in Schema.TemplateLiteral (high)
+  'es-toolkit': '1.53.1', // GHSA-mc5p-3gj7-h877 — code injection in compat template (high)
   'follow-redirects': '1.16.2', // GHSA-mrwp-f3q8-3g9p (high)
   multer: '2.5.0', // GHSA-q7qp-rjg7-q26m — DoS via async fileFilter (high)
+  mysql2: '3.25.0', // GHSA-f763-mv98-7rv9 — SQL injection, fixed after 3.24.6 (high)
+  parse5: '8.1.1', // GHSA-wp8c-jm64-5g84 — DoS via low-surrogate pairing (high)
+  vite: '8.1.7', // GHSA-p4f5-76q4-ffq7 — RCE through an exposed dev server (critical)
 };
 
 function pinnedVersion(): string {
