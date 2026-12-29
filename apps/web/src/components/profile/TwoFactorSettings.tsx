@@ -113,7 +113,11 @@ export function TwoFactorSettings() {
               lagi.
             </p>
           ) : !isEnabled ? (
-            <Dialog open={isSetupOpen} onOpenChange={setIsSetupOpen}>
+            <Dialog
+              key="2fa-setup"
+              open={isSetupOpen}
+              onOpenChange={setIsSetupOpen}
+            >
               <DialogTrigger asChild>
                 <Button>Aktifkan</Button>
               </DialogTrigger>
@@ -133,7 +137,11 @@ export function TwoFactorSettings() {
               </DialogContent>
             </Dialog>
           ) : (
-            <Dialog open={isDisableOpen} onOpenChange={setIsDisableOpen}>
+            <Dialog
+              key="2fa-disable"
+              open={isDisableOpen}
+              onOpenChange={setIsDisableOpen}
+            >
               <DialogTrigger asChild>
                 <Button variant="destructive">Matikan</Button>
               </DialogTrigger>
