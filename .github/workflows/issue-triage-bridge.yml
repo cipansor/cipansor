@@ -17,6 +17,10 @@
 #   edited  -> a non-fleet account edited an issue's body (#1084). The fleet's
 #              own body PATCHes (`basmalah`, `issue-label-sync`) post as
 #              `github-actions[bot]` and are ignored by the anti-loop guard.
+#   opened  -> the automation's own `issues.opened` trigger starts the first
+#              triage run. The bridge only marks the issue in KV for a grace
+#              window; the sweep, label and comment paths wait while it is
+#              fresh, so the native run is not duplicated (#1195).
 #   sweep   -> an open, not-`ready`, not-`in-progress` issue's activity signal
 #              (body + non-fleet comments) changed since the bridge's last
 #              checkpoint. The safety net behind the event paths, so an event the
@@ -53,7 +57,7 @@ name: Issue triage bridge
 
 on:
   issues:
-    types: [labeled, edited]
+    types: [labeled, edited, opened]
   issue_comment:
     types: [created]
   schedule:
@@ -101,7 +105,7 @@ jobs:
   # (anti-loop, lifecycle, burst, in-flight cap).
   activity:
     name: Dispatch triage after new issue activity
-    if: github.event_name == 'issue_comment' || (github.event_name == 'issues' && github.event.action == 'edited')
+    if: github.event_name == 'issue_comment' || (github.event_name == 'issues' && (github.event.action == 'edited' || github.event.action == 'opened'))
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
@@ -109,6 +113,13 @@ jobs:
         with:
           sparse-checkout: .github/scripts
           persist-credentials: false
+      - name: Mark the native issues.opened run
+        if: github.event_name == 'issues' && github.event.action == 'opened'
+        env:
+          GH_TOKEN: ${{ secrets.CIPANSOR_BOT_TOKEN || github.token }}
+          REPO: ${{ github.repository }}
+          OPENHANDS_API_KEY: ${{ secrets.OPENHANDS_API_KEY }}
+        run: sh .github/scripts/issue-triage-bridge.sh --opened < "$GITHUB_EVENT_PATH"
       - name: Dispatch the triage owner for the new comment
         if: github.event_name == 'issue_comment'
         env:
@@ -117,7 +128,7 @@ jobs:
           OPENHANDS_API_KEY: ${{ secrets.OPENHANDS_API_KEY }}
         run: sh .github/scripts/issue-triage-bridge.sh --comment < "$GITHUB_EVENT_PATH"
       - name: Dispatch the triage owner for the edited issue
-        if: github.event_name == 'issues'
+        if: github.event_name == 'issues' && github.event.action == 'edited'
         env:
           GH_TOKEN: ${{ secrets.CIPANSOR_BOT_TOKEN || github.token }}
           REPO: ${{ github.repository }}
