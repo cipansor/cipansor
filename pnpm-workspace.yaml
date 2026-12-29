@@ -69,7 +69,11 @@ overrides:
   ws: '>=8.21.0'
   deepmerge-ts: '>=8.0.0'
 
-# pnpm 12 delays adopting a release for a day by default. This repo is pinned
-# and audited deliberately; the delay only breaks resolution of packages that
-# published in the last 24h.
+# Deliberately 0, not pnpm 12's one-day default: a non-TTY resolution that has
+# to pick a version younger than the window fails hard with
+# ERR_PNPM_PACKAGE_MANAGER_MINIMUM_RELEASE_AGE_PROMPT, and CI installs run
+# without a TTY. Freshness is held at the automation layer instead — the npm
+# entry in .github/dependabot.yml carries `cooldown.default-days: 3`, kept
+# there by dependabot-images.guard.test.ts. A local `pnpm add` still takes a
+# new release; that residual risk is accepted (#1169).
 minimumReleaseAge: 0
