@@ -70,6 +70,7 @@ const MIN_OVERRIDES: Record<string, string> = {
   effect: '3.22.1', // GHSA-7589-6fvf-x4pw — ReDoS in Schema.TemplateLiteral (high)
   'follow-redirects': '1.16.2', // GHSA-mrwp-f3q8-3g9p (high)
   multer: '2.5.0', // GHSA-q7qp-rjg7-q26m — DoS via async fileFilter (high)
+  vite: '8.1.7', // GHSA-p4f5-76q4-ffq7 — dev-server RCE (critical)
 };
 
 function pinnedVersion(): string {
