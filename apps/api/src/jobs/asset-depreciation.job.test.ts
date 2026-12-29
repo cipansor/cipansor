@@ -41,7 +41,7 @@ import { runMonthlyDepreciation } from './asset-depreciation.job';
 const UNIT_ID = 'unit-1';
 const ASSET_CODE = 'AST-001';
 
-const asset = {
+const assetFields = {
   id: 'asset-1',
   code: ASSET_CODE,
   name: 'Laptop',
@@ -52,7 +52,9 @@ const asset = {
   usefulLife: 60,
   // Date-only column: its day is stored at midnight UTC.
   purchaseDate: new Date('2026-01-15T00:00:00.000Z'),
-} as never;
+};
+
+const asset = assetFields as never;
 
 const createMany = vi.fn();
 
@@ -104,6 +106,11 @@ describe('runMonthlyDepreciation stamps the WIB calendar month, not the UTC one'
   });
 
   it('rolls the year at 2026-01-01 01:00 WIB (still 31 December 2025 UTC)', async () => {
+    // The purchase month itself is not depreciated, so the asset must predate
+    // the period under test.
+    vi.mocked(prisma.asset.findMany).mockResolvedValue([
+      { ...assetFields, purchaseDate: new Date('2025-01-15T00:00:00.000Z') } as never,
+    ]);
     vi.setSystemTime(new Date('2025-12-31T18:00:00Z'));
     await runMonthlyDepreciation(UNIT_ID);
 
@@ -131,5 +138,87 @@ describe('runMonthlyDepreciation stamps the WIB calendar month, not the UTC one'
     expect(referenceChecked()).toBe(`DEPR-${ASSET_CODE}-2026-08`);
     expect(prisma.$transaction).not.toHaveBeenCalled();
     expect(createMany).not.toHaveBeenCalled();
+  });
+});
+
+describe('runMonthlyDepreciation books exactly the useful life, starting the month after purchase', () => {
+  // Simulates the journal table: a reference already written is found by the
+  // idempotence check, and a new row is recorded so later months see it.
+  let booked: Set<string>;
+  let written: Array<{ reference: string; debit: { value: number }; credit: { value: number } }>;
+
+  beforeEach(() => {
+    booked = new Set<string>();
+    written = [];
+    vi.mocked(prisma.journalEntry.findFirst).mockImplementation((async (args: {
+      where: { reference: string };
+    }) => (booked.has(args.where.reference) ? { id: 'existing' } : null)) as never);
+    vi.mocked(prisma.$transaction).mockImplementation((async (
+      cb: (tx: unknown) => Promise<unknown>
+    ) =>
+      cb({
+        journalEntry: {
+          createMany: async ({
+            data,
+          }: {
+            data: Array<{ reference: string; debit: { value: number }; credit: { value: number } }>;
+          }) => {
+            for (const row of data) {
+              booked.add(row.reference);
+              written.push(row);
+            }
+          },
+        },
+      })) as never);
+  });
+
+  function useAsset(overrides: Partial<typeof assetFields>) {
+    vi.mocked(prisma.asset.findMany).mockResolvedValue([{ ...assetFields, ...overrides } as never]);
+  }
+
+  it('books a 60-month asset on months 1..60 only (2026-02 … 2031-01)', async () => {
+    useAsset({});
+    for (let i = 0; i < 62; i++) {
+      vi.setSystemTime(new Date(Date.UTC(2026, i, 15, 4)));
+      await runMonthlyDepreciation(UNIT_ID);
+    }
+
+    const references = [...booked].sort();
+    expect(references).toHaveLength(60);
+    expect(references[0]).toBe(`DEPR-${ASSET_CODE}-2026-02`);
+    expect(references[59]).toBe(`DEPR-${ASSET_CODE}-2031-01`);
+  });
+
+  it('books a one-month asset exactly once across January, February and March 2026', async () => {
+    useAsset({ usefulLife: 1 });
+    for (const runAt of ['2026-01-20T04:00:00Z', '2026-02-15T04:00:00Z', '2026-03-15T04:00:00Z']) {
+      vi.setSystemTime(new Date(runAt));
+      await runMonthlyDepreciation(UNIT_ID);
+    }
+
+    expect([...booked]).toEqual([`DEPR-${ASSET_CODE}-2026-02`]);
+  });
+
+  it('writes nothing in the purchase month or before it', async () => {
+    useAsset({ purchaseDate: new Date('2026-03-10T00:00:00.000Z') });
+    for (const runAt of ['2026-02-15T04:00:00Z', '2026-03-01T04:00:00Z', '2026-03-20T04:00:00Z']) {
+      vi.setSystemTime(new Date(runAt));
+      await runMonthlyDepreciation(UNIT_ID);
+    }
+
+    expect(written).toEqual([]);
+    expect(prisma.$transaction).not.toHaveBeenCalled();
+  });
+
+  it('keeps the per-month amount at (cost - residual) / usefulLife', async () => {
+    useAsset({});
+    vi.setSystemTime(new Date('2026-02-15T04:00:00Z'));
+    await runMonthlyDepreciation(UNIT_ID);
+
+    expect(written).toHaveLength(2);
+    const expense = written.find((row) => row.debit.value > 0);
+    const accumulated = written.find((row) => row.credit.value > 0);
+    expect(expense?.debit.value).toBe(200_000);
+    expect(accumulated?.credit.value).toBe(200_000);
   });
 });
