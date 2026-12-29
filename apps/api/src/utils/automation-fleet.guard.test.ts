@@ -2616,7 +2616,7 @@ with tempfile.TemporaryDirectory() as d:
     expect(script).toContain('Prioritas — beri bukti, jangan mengira-ngira');
     // The bridge dispatches SDLC 15, not the retired SDLC 01 id.
     const bridge = read(BRIDGE);
-    expect(bridge).toContain('42ec7401-88f2-4f78-ab75-a93235fa52e4');
+    expect(bridge).toContain('cb081b20-8159-465b-b8fa-4484d619b738');
     expect(bridge).not.toContain('d648595e-b0d9-4120-bbc4-07395cdbe6bf');
   });
 

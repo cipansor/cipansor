@@ -113,24 +113,24 @@ export const listSalaryComponentsQuerySchema = z.object({
 export const listEmployeeSalariesQuerySchema = z.object({
   unitId: z.string().uuid().optional(),
   search: z.string().optional(),
-  page: z.string().default('1'),
-  limit: z.string().default('20'),
+  page: z.coerce.number().int().min(1).default(1),
+  limit: z.coerce.number().int().min(1).max(100).default(20),
 });
 
 export const listPayrollPeriodsQuerySchema = z.object({
   unitId: z.string().uuid().optional(),
   year: scalarQueryString.optional(),
   status: z.enum(['DRAFT', 'APPROVED', 'PAID', 'CANCELLED']).optional(),
-  page: scalarQueryString.default('1'),
-  limit: scalarQueryString.default('20'),
+  page: z.coerce.number().int().min(1).default(1),
+  limit: z.coerce.number().int().min(1).max(100).default(20),
 });
 
 export const listPayrollsQuerySchema = z.object({
   periodId: z.string().uuid().optional(),
   staffId: z.string().uuid().optional(),
   search: z.string().optional(),
-  page: z.string().default('1'),
-  limit: z.string().default('20'),
+  page: z.coerce.number().int().min(1).default(1),
+  limit: z.coerce.number().int().min(1).max(100).default(20),
 });
 
 // Types
