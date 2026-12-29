@@ -327,7 +327,7 @@ describe('pr-lifecycle.sh', () => {
       GH_STUB_HTTP: '200',
     });
     expect(calls).toContain('curl');
-    expect(calls).toContain('96eebf19-b64b-4035-9653-2d8b15b06ac4/dispatch');
+    expect(calls).toContain('0f7df9a7-faaf-4ef0-b3fe-19b84d72fce9/dispatch');
   });
 
   it('dispatches the gate for a green ready PR whose new head the gate has not reviewed', () => {
@@ -348,7 +348,7 @@ describe('pr-lifecycle.sh', () => {
       GH_STUB_HTTP: '200',
     });
     expect(calls).toContain('curl');
-    expect(calls).toContain('96eebf19-b64b-4035-9653-2d8b15b06ac4/dispatch');
+    expect(calls).toContain('0f7df9a7-faaf-4ef0-b3fe-19b84d72fce9/dispatch');
     expect(out).toContain('Dispatched review gate');
   });
 
@@ -399,7 +399,7 @@ describe('pr-lifecycle.sh', () => {
       OPENHANDS_API_KEY: 'key',
       GH_STUB_HTTP: '200',
     });
-    expect(calls).toContain('96eebf19-b64b-4035-9653-2d8b15b06ac4/dispatch');
+    expect(calls).toContain('0f7df9a7-faaf-4ef0-b3fe-19b84d72fce9/dispatch');
   });
 
   it('dispatches while only advisory checks are still running', () => {
@@ -414,7 +414,7 @@ describe('pr-lifecycle.sh', () => {
       OPENHANDS_API_KEY: 'key',
       GH_STUB_HTTP: '200',
     });
-    expect(calls).toContain('96eebf19-b64b-4035-9653-2d8b15b06ac4/dispatch');
+    expect(calls).toContain('0f7df9a7-faaf-4ef0-b3fe-19b84d72fce9/dispatch');
   });
 
   it('waits while a required check is still running', () => {
