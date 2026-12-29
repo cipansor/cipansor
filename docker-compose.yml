@@ -23,7 +23,10 @@ services:
       POSTGRES_USER: ${DB_USER:-postgres}
       POSTGRES_PASSWORD: ${DB_PASSWORD:-postgres}
     volumes:
-      - postgres_data:/var/lib/postgresql/data
+      # PostgreSQL 18+ keeps PGDATA in a major-version subdirectory under
+      # /var/lib/postgresql; mounting the old .../data child makes the 19 image
+      # refuse to start on an empty volume.
+      - postgres_data:/var/lib/postgresql
     # Loopback-only: the API reaches this over the cipansor-network bridge.
     # Publishing on 0.0.0.0 exposes the database to the public internet.
     ports:
