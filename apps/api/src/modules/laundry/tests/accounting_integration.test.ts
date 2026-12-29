@@ -764,4 +764,98 @@ describe('Laundry Accounting Integration', () => {
     // Verify reversing journal entries
     expect(prisma.journalEntry.create).toHaveBeenCalledTimes(2);
   });
+
+  describe('a discount can never exceed the subtotal', () => {
+    const pricing = {
+      id: 'pricing-1',
+      name: 'Regular',
+      pricePerKg: new MockDecimal(7000),
+      minWeight: new MockDecimal(2),
+      processDays: 2,
+      isActive: true,
+      businessUnitId: null,
+    };
+
+    it.each(['WALLET', 'CASH', 'PENDING'] as const)(
+      'rejects a %s transaction with a discount above the subtotal before any write',
+      async (paymentMethod) => {
+        (prisma.laundryPricing.findFirst as any).mockResolvedValue(pricing);
+
+        await expect(
+          transactionService.create(unitId, userId, {
+            studentId,
+            pricingId: 'pricing-1',
+            weight: 3.5,
+            paymentMethod,
+            discount: 245000,
+          } as any)
+        ).rejects.toMatchObject({
+          statusCode: 400,
+          message: expect.stringContaining('Diskon melebihi subtotal'),
+        });
+
+        expect(prisma.santriWallet.findUnique).not.toHaveBeenCalled();
+        expect(prisma.santriWallet.update).not.toHaveBeenCalled();
+        expect(prisma.laundryTransaction.create).not.toHaveBeenCalled();
+        expect(prisma.walletTransaction.create).not.toHaveBeenCalled();
+        expect(prisma.journalEntry.create).not.toHaveBeenCalled();
+      }
+    );
+
+    it('accepts a discount equal to the subtotal, leaving the wallet untouched', async () => {
+      const wallet = { id: 'wallet-1', balance: new MockDecimal(50000) };
+      (prisma.laundryPricing.findFirst as any).mockResolvedValue(pricing);
+      (prisma.santriWallet.findUnique as any).mockResolvedValue(wallet);
+      (prisma.laundryTransaction.create as any).mockImplementation(async ({ data }: any) => ({
+        id: 'tx-1',
+        transactionNo: 'LDR-20240101-0001',
+        total: data.total,
+      }));
+
+      await transactionService.create(unitId, userId, {
+        studentId,
+        pricingId: 'pricing-1',
+        weight: 3.5,
+        paymentMethod: 'WALLET',
+        discount: 24500,
+      } as any);
+
+      const createData = (prisma.laundryTransaction.create as any).mock.calls[0][0].data;
+      expect(createData.total.toString()).toBe('0');
+      expect(createData.paymentStatus).toBe('PAID');
+
+      const debit = (prisma.santriWallet.update as any).mock.calls[0][0].data;
+      expect(debit.balance.toString()).toBe('50000');
+    });
+  });
+
+  it('refuses to settle a stored transaction whose total is negative', async () => {
+    (prisma.laundryTransaction.findFirst as any)
+      .mockResolvedValueOnce({ unitId })
+      .mockResolvedValueOnce({
+        id: 'tx-1',
+        unitId,
+        studentId,
+        transactionNo: 'LDR-20240101-0001',
+        status: 'RECEIVED',
+        paymentStatus: 'UNPAID',
+        total: new MockDecimal(-220500),
+      });
+
+    await expect(
+      transactionService.processPayment(
+        'tx-1',
+        { sub: userId, roleCode: 'SMPIT_ADMIN', unitId },
+        { paymentMethod: 'WALLET' }
+      )
+    ).rejects.toMatchObject({
+      statusCode: 400,
+      message: expect.stringContaining('tidak boleh negatif'),
+    });
+
+    expect(prisma.santriWallet.update).not.toHaveBeenCalled();
+    expect(prisma.walletTransaction.create).not.toHaveBeenCalled();
+    expect(prisma.laundryTransaction.update).not.toHaveBeenCalled();
+    expect(prisma.journalEntry.create).not.toHaveBeenCalled();
+  });
 });
