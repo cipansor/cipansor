@@ -78,19 +78,6 @@ def create(task: dict) -> str:
     return aid
 
 
-def bind_automation_id(aid: str, task: dict) -> None:
-    """Store the id in the plugin config so the runner can claim its KV target."""
-    config = {"task": task["task"], "automation_id": aid}
-    for attempt in ({"plugin_spec": {"config": config}}, {"config": config}):
-        try:
-            req("PATCH", f"/{aid}", attempt)
-            print(f"    config bound: {json.dumps(config)}")
-            return
-        except SystemExit as error:
-            print(f"    config patch rejected ({error}); trying the next shape")
-    print("    WARNING: could not store automation_id; the KV claim will fail closed")
-
-
 def show(aid: str) -> None:
     auto = req("GET", f"/{aid}")
     keep = {
@@ -115,7 +102,6 @@ def main() -> int:
         print(f"  {task['name']}: missing")
         aid = create(task)
         if aid:
-            bind_automation_id(aid, task)
             show(aid)
     return 0
 
