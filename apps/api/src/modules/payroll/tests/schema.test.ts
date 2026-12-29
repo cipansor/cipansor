@@ -1,6 +1,8 @@
 import { describe, expect, it } from 'vitest';
 import {
+  listEmployeeSalariesQuerySchema,
   listPayrollPeriodsQuerySchema,
+  listPayrollsQuerySchema,
   updateSalaryComponentSchema,
   updateEmployeeSalarySchema,
 } from '../payroll.schema';
@@ -44,12 +46,34 @@ describe('listPayrollPeriodsQuerySchema', () => {
     expect(listPayrollPeriodsQuerySchema.parse({ year: '2026' }).year).toBe('2026');
     expect(listPayrollPeriodsQuerySchema.parse({ year: 2026 }).year).toBe('2026');
     expect(listPayrollPeriodsQuerySchema.parse({ page: 2, limit: 50 })).toMatchObject({
-      page: '2',
-      limit: '50',
+      page: 2,
+      limit: 50,
     });
   });
 
   it('refuses a repeated year instead of silently using the first value', () => {
     expect(() => listPayrollPeriodsQuerySchema.parse({ year: ['2025', '2026'] })).toThrow();
+  });
+});
+
+describe.each([
+  ['listPayrollsQuerySchema', listPayrollsQuerySchema],
+  ['listEmployeeSalariesQuerySchema', listEmployeeSalariesQuerySchema],
+  ['listPayrollPeriodsQuerySchema', listPayrollPeriodsQuerySchema],
+])('%s pagination', (_name, schema) => {
+  it('defaults to page 1 and limit 20', () => {
+    expect(schema.parse({})).toMatchObject({ page: 1, limit: 20 });
+  });
+
+  it('coerces numeric strings to numbers', () => {
+    expect(schema.parse({ page: '3', limit: '100' })).toMatchObject({ page: 3, limit: 100 });
+  });
+
+  it.each(['abc', '0', '-1', '1.5', ''])('rejects page=%s', (page) => {
+    expect(() => schema.parse({ page })).toThrow();
+  });
+
+  it.each(['abc', '0', '-1', '1000'])('rejects limit=%s', (limit) => {
+    expect(() => schema.parse({ limit })).toThrow();
   });
 });
