@@ -81,7 +81,7 @@ REPO="${REPO:?REPO is required}"
 # was folded into it on 2026-11-09 (`SDLC 01` had the deeper criticality pass;
 # `SDLC 15` had the label taxonomy, priority rubric and estimate). Overridable so
 # a redeploy that moves the id does not need a workflow edit.
-TRIAGE_ID="${SDLC_TRIAGE_ID:-42ec7401-88f2-4f78-ab75-a93235fa52e4}"
+TRIAGE_ID="${SDLC_TRIAGE_ID:-cb081b20-8159-465b-b8fa-4484d619b738}"
 API="https://app.all-hands.dev/api/automation/v1"
 # The runs endpoint of the triage owner: the sweep reads its own run outcomes
 # (retry on the result) and counts how many are in flight (the queue cap).

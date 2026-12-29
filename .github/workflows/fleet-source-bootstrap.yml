@@ -29,6 +29,10 @@ on:
         description: 'Branch to push the archive to on cipansor/cipansor-bot'
         type: string
         default: 'bootstrap/fleet-source'
+      create_fleet:
+        description: 'Create the automations from cipansor/cipansor-bot (TEMP)'
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -46,6 +50,13 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           persist-credentials: false
+
+      - name: Create the fleet from cipansor/cipansor-bot (temporary)
+        if: ${{ inputs.create_fleet }}
+        env:
+          OPENHANDS_API_KEY: ${{ secrets.OPENHANDS_API_KEY }}
+          FLEET_REF: main
+        run: python3 scripts/deploy-fleet.py
 
       - name: Check the API key
         id: api_key
