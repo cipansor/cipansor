@@ -262,7 +262,7 @@ fi
 # best-effort: a missing key or an HTTP error must not fail the workflow. The
 # gate is configured for no wake agent, so a dispatch starts a fresh, bounded
 # conversation.
-GATE_ID="${SDLC_REVIEW_GATE_ID:-96eebf19-b64b-4035-9653-2d8b15b06ac4}"
+GATE_ID="${SDLC_REVIEW_GATE_ID:-0f7df9a7-faaf-4ef0-b3fe-19b84d72fce9}"
 GATE_API="${GATE_API:-https://app.all-hands.dev/api/automation/v1}"
 
 # --- The dispatch claim, in the automation KV store -------------------------
