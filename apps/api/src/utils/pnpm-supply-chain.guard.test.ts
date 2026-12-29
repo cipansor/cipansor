@@ -431,8 +431,10 @@ describe('pnpm supply-chain control', () => {
 
     // The lockfile scan must actually find the packages it checks; a change in
     // the lockfile key shape would otherwise make that assertion vacuous.
+    // `vite` is a direct devDependency, so it stays present even after a
+    // transitive carrier such as `dompurify` leaves the tree (#1171).
     const maps = lockfileMaps();
-    expect(lockedVersions(maps.packages ?? {}, 'dompurify').length).toBeGreaterThan(0);
+    expect(lockedVersions(maps.packages ?? {}, 'vite').length).toBeGreaterThan(0);
   });
 });
 
