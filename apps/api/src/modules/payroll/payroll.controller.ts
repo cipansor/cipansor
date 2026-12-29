@@ -72,8 +72,8 @@ export const listSalaries = asyncHandler(async (req: Request, res: Response) => 
   const result = await employeeSalaryService.list(payrollActor(req), {
     unitId: query.unitId,
     search: query.search,
-    page: parseInt(query.page),
-    limit: parseInt(query.limit),
+    page: query.page,
+    limit: query.limit,
   });
   res.json({ success: true, data: result.data, meta: result.meta });
 });
@@ -123,8 +123,8 @@ export const listPeriods = asyncHandler(async (req: Request, res: Response) => {
     unitId: query.unitId,
     year: query.year ? parseInt(query.year) : undefined,
     status: query.status as any,
-    page: parseInt(query.page),
-    limit: parseInt(query.limit),
+    page: query.page,
+    limit: query.limit,
   });
   res.json({ success: true, data: result.data, meta: result.meta });
 });
@@ -212,8 +212,8 @@ export const listSlips = asyncHandler(async (req: Request, res: Response) => {
     periodId: query.periodId,
     staffId: query.staffId,
     search: query.search,
-    page: parseInt(query.page),
-    limit: parseInt(query.limit),
+    page: query.page,
+    limit: query.limit,
   });
   res.json({ success: true, data: result.data, meta: result.meta });
 });
