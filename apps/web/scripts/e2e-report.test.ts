@@ -678,3 +678,98 @@ describe("baseline", () => {
     expect(missing).toEqual([]);
   });
 });
+
+describe("CLI — regenerating the baseline", () => {
+  const script = join(__dirname, "e2e-report.mjs");
+  const dead = {
+    file: "e2e/gone.spec.ts",
+    line: 5,
+    title: "a spec that was removed",
+    path: [] as string[],
+    reason: "browser is firefox",
+    review: false,
+  };
+  const alive = {
+    file: "e2e/other.spec.ts",
+    line: 9,
+    title: "still skipped",
+    path: [] as string[],
+    reason: "browser is firefox",
+    review: false,
+  };
+
+  const regenerate = (args: string[], report: unknown, baseline: unknown) => {
+    const dir = mkdtempSync(join(WEB_ROOT, ".tmp-e2e-report-"));
+    try {
+      const results = join(dir, "results.json");
+      const baselinePath = join(dir, "baseline.json");
+      writeFileSync(results, JSON.stringify(report));
+      writeFileSync(baselinePath, JSON.stringify(baseline));
+      const run = spawnSync(
+        process.execPath,
+        [script, "--results", results, "--baseline", baselinePath, ...args],
+        { cwd: WEB_ROOT, encoding: "utf8", timeout: 30_000 },
+      );
+      return {
+        ...run,
+        baseline: JSON.parse(readFileSync(baselinePath, "utf8")),
+      };
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  };
+
+  const report = () =>
+    makeReport([
+      {
+        project: "chromium",
+        file: "e2e/other.spec.ts",
+        line: 9,
+        title: "still skipped",
+        status: "skipped",
+        annotations: [{ type: "skip", description: "browser is firefox" }],
+      },
+    ]);
+
+  it("drops an entry whose spec is gone only with --full-suite", () => {
+    const targeted = regenerate(["--update-baseline"], report(), {
+      chromium: [dead, alive],
+    });
+    expect(targeted.status, targeted.stderr).toBe(0);
+    expect(
+      targeted.baseline.chromium.map((entry: any) => entry.file),
+    ).toContain("e2e/gone.spec.ts");
+
+    const full = regenerate(["--update-baseline", "--full-suite"], report(), {
+      chromium: [dead, alive],
+    });
+    expect(full.status, full.stderr).toBe(0);
+    expect(full.baseline.chromium.map((entry: any) => entry.file)).toEqual([
+      "e2e/other.spec.ts",
+    ]);
+  });
+
+  it("keeps the entries of a run that stopped early", () => {
+    const failed = regenerate(
+      ["--update-baseline", "--full-suite"],
+      makeReport(
+        [
+          {
+            project: "chromium",
+            file: "e2e/other.spec.ts",
+            line: 9,
+            title: "still skipped",
+            status: "skipped",
+            annotations: [{ type: "skip", description: "browser is firefox" }],
+          },
+        ],
+        1,
+      ),
+      { chromium: [dead, alive] },
+    );
+    expect(failed.status, failed.stderr).toBe(0);
+    expect(failed.baseline.chromium.map((entry: any) => entry.file)).toContain(
+      "e2e/gone.spec.ts",
+    );
+  });
+});

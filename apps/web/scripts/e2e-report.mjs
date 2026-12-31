@@ -273,8 +273,9 @@ function entrySort(a, b) {
 
 /** Build the next baseline from a report, preserving projects not in it. */
 /** @returns {Record<string, any>} */
-export function buildBaseline(report, previous = {}) {
+export function buildBaseline(report, previous = {}, options = {}) {
   const tests = collectTests(report);
+  const complete = Number(report?.stats?.unexpected ?? 0) === 0;
   const projects = [...new Set(tests.map((test) => test.project))].filter(
     (project) => RATCHET_PROJECTS.includes(project),
   );
@@ -287,9 +288,15 @@ export function buildBaseline(report, previous = {}) {
     const runFiles = new Set(
       tests.filter((test) => test.project === project).map((test) => test.file),
     );
-    const kept = (entries[project] ?? []).filter(
-      (entry) => !runFiles.has(entry.file),
-    );
+    const kept = (entries[project] ?? []).filter((entry) => {
+      if (runFiles.has(entry.file)) return false;
+      // A completed full-suite run saw every spec of this project, so an entry
+      // whose file is gone can never be skipped again and is dropped — the same
+      // rule `compare` applies. A targeted run knows nothing about the specs it
+      // did not run and keeps their entries.
+      if (options.fullSuite && complete) return false;
+      return true;
+    });
     const fresh = tests
       .filter(
         (test) =>
@@ -523,7 +530,8 @@ function usage() {
     "",
     "  --results <file>    Playwright JSON report (default: test-results/results.json)",
     "  --baseline <file>   skip baseline (default: scripts/e2e-report.baseline.json)",
-    "  --update-baseline   accept the skips in this run for its project(s)",
+    "  --update-baseline   accept the skips in this run for its project(s); with",
+    "                      --full-suite it also drops entries whose spec is gone",
     "  --full-suite        the report covers every spec, so a pinned entry whose",
     "                      file is gone is stale (CI passes this; a targeted run",
     "                      must not, or it would drop the specs it never ran)",
@@ -563,7 +571,9 @@ function main() {
     : {};
 
   if (args.updateBaseline) {
-    const next = buildBaseline(report, previous);
+    const next = buildBaseline(report, previous, {
+      fullSuite: args.fullSuite,
+    });
     writeFileSync(args.baseline, `${JSON.stringify(next, null, 2)}\n`);
     const projects = Object.keys(next).filter((key) => !key.startsWith("$"));
     console.log(
