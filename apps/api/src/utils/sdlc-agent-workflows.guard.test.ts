@@ -37,10 +37,17 @@ type Step = {
   with?: Record<string, string>;
   env?: Record<string, string>;
 };
+type Job = {
+  if?: string;
+  needs?: string;
+  steps: Step[];
+  concurrency?: { group: string; 'cancel-in-progress'?: boolean };
+};
 type Workflow = {
   on: Record<string, unknown>;
   permissions: Record<string, string>;
-  jobs: Record<string, { if?: string; steps: Step[] }>;
+  concurrency?: { group: string };
+  jobs: Record<string, Job>;
 };
 
 function workflow(name: string): Workflow {
@@ -49,14 +56,18 @@ function workflow(name: string): Workflow {
   return parse(readFileSync(path, 'utf8')) as Workflow;
 }
 
-function jobOf(flow: Workflow): { if?: string; steps: Step[] } {
-  const jobs = Object.values(flow.jobs);
-  expect(jobs).toHaveLength(1);
-  return jobs[0];
+function jobOf(flow: Workflow, name: string): Job {
+  const job = flow.jobs[name];
+  expect(job, `${name} job must exist`).toBeDefined();
+  return job as Job;
+}
+
+function allSteps(flow: Workflow): Step[] {
+  return Object.values(flow.jobs).flatMap((job) => job.steps);
 }
 
 function agentStep(flow: Workflow): Step {
-  const step = jobOf(flow).steps.find((candidate) =>
+  const step = allSteps(flow).find((candidate) =>
     (candidate.run ?? '').includes('.github/scripts/sdlc-agent.py')
   );
   expect(step, 'a step must run .github/scripts/sdlc-agent.py').toBeDefined();
@@ -104,15 +115,15 @@ describe('SDLC agent workflows', () => {
   });
 
   it('does not re-triage the labels the bot itself applied', () => {
-    expect(jobOf(triage).if).toContain('cipansor-bot');
-    expect(jobOf(triage).if).toContain('github-actions[bot]');
+    expect(jobOf(triage, 'triage').if).toContain('cipansor-bot');
+    expect(jobOf(triage, 'triage').if).toContain('github-actions[bot]');
   });
 
   it('never checks out PR code: the runner stays on the trusted branch', () => {
     // Reviewing a fork PR by checking out its head runs the author's copy of
     // `.github/scripts/sdlc-agent.py` with the bot token and the LLM key
     // (CWE-829). The head is fetched as data and read with `git show` instead.
-    const steps = jobOf(gate).steps;
+    const steps = allSteps(gate);
     const checkout = steps.find((step) => (step.uses ?? '').startsWith('actions/checkout@'));
     expect(checkout?.with?.ref).toContain('repository.default_branch');
     expect(JSON.stringify(steps)).not.toContain('pull_request.head.sha');
@@ -131,7 +142,7 @@ describe('SDLC agent workflows', () => {
     // required checks are still running.
     expect(run.workflows).toContain('E2E Tests');
     expect(run.types).toContain('completed');
-    expect(jobOf(gate).if).toContain("workflow_run.conclusion == 'success'");
+    expect(jobOf(gate, 'target').if).toContain("workflow_run.conclusion == 'success'");
     const target = gate.on.pull_request_target as { types: string[] };
     expect(target.types).toContain('ready_for_review');
   });
@@ -140,7 +151,7 @@ describe('SDLC agent workflows', () => {
     // gate-target.py resolves the PR head and refuses a head that moved since
     // CI; the fetch step then re-checks the fetched ref against that SHA so the
     // code read is the code the checks passed.
-    const steps = jobOf(gate).steps;
+    const steps = allSteps(gate);
     const decide = steps.find((step) => (step.run ?? '').includes('gate-target.py'));
     expect(decide, 'the decision must live in gate-target.py').toBeDefined();
     const fetch = steps.find((step) => (step.run ?? '').includes('git rev-parse'));
@@ -156,9 +167,19 @@ describe('SDLC agent workflows', () => {
     );
   });
 
+  it('keys concurrency by the PR the decision resolved', () => {
+    // A workflow-level group is evaluated before `target` runs, so it is empty
+    // for fork runs whose payload carries no PR number: two forks would cancel
+    // each other's review.
+    expect(gate.concurrency, 'no workflow-level group').toBeUndefined();
+    const group = jobOf(gate, 'gate').concurrency?.group ?? '';
+    expect(group).toContain('needs.target.outputs.pr');
+    expect(jobOf(gate, 'gate').needs).toBe('target');
+  });
+
   it('runs the agent script tests before spending an LLM call', () => {
     for (const flow of [triage, gate]) {
-      const step = jobOf(flow).steps.find((candidate) =>
+      const step = allSteps(flow).find((candidate) =>
         (candidate.run ?? '').includes('unittest discover')
       );
       expect(step, 'the script tests must run in the job').toBeDefined();
@@ -181,7 +202,7 @@ describe('SDLC agent workflows', () => {
     expect(Object.keys(bridge.on)).not.toContain('schedule');
 
     const lifecycle = workflow('pr-lifecycle.yml');
-    const env = jobOf(lifecycle).steps.find((step) => step.env)?.env ?? {};
+    const env = allSteps(lifecycle).find((step) => step.env)?.env ?? {};
     expect(env.OPENHANDS_API_KEY).toBe('');
   });
 });

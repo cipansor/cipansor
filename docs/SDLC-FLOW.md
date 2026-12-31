@@ -848,8 +848,12 @@ tangan.
 
 Kelayakan ditinjau diputuskan `.github/scripts/gate-target.py` (diuji
 `tests/test_gate_target.py`): PR terbuka, bukan draf pada jalur otomatis, kepala
-PR tidak bergerak sejak CI, semua pemeriksaan hijau pada commit itu, dan bot
-belum meninjau commit itu. Penanda `<!-- sdlc:gerbang:<pr>:<sha> -->` hanya
+PR tidak bergerak sejak CI, **pemeriksaan wajib** hijau pada commit itu (daftar
+yang sama dengan `REQUIRED_CHECKS` di `pr-lifecycle.sh`; pemeriksaan tambahan
+seperti `Issue claim` tidak menahan), dan bot belum meninjau commit itu.
+Pekerjaannya dipisah dua: `target` memutuskan, lalu `gate` memakai nomor PR hasil
+keputusan sebagai kunci konkurensi — grup tingkat workflow kosong untuk run PR
+fork, sehingga dua fork akan saling membatalkan tinjauan. Penanda `<!-- sdlc:gerbang:<pr>:<sha> -->` hanya
 dihitung bila penulisnya akun bot — review palsu dari akun lain tidak boleh
 membungkam gerbang. SHA yang diputuskan ikut dikirim ke agen, dan langkah
 `git fetch` memeriksa ulang bahwa ref yang diambil masih menunjuk SHA itu.

@@ -2,19 +2,17 @@
 #
 # KEAMANAN: kode PR tidak pernah dieksekusi. Runner meng-checkout branch default
 # (tepercaya); kepala PR diambil sebagai data (`git fetch refs/pull/<n>/head`)
-# dan dibaca agen dengan `git show`. Skrip agen karena itu selalu versi branch
-# default, sehingga PR dari fork tidak bisa menyisipkan skrip yang berjalan
-# dengan token bot dan kunci LLM.
+# dan dibaca agen dengan `git show`, sehingga PR dari fork tidak bisa
+# menyisipkan skrip yang berjalan dengan token bot dan kunci LLM.
 #
 # Pemicu: permintaan reviewer `cipansor-bot`, label `tinjau`, draf yang ditandai
-# siap, `workflow_run` untuk CI **dan** E2E yang selesai, serta manual.
+# siap, `workflow_run` untuk CI dan E2E yang selesai, serta manual.
 #
-# Keputusan "layak ditinjau" ada di `.github/scripts/gate-target.py` (diuji
-# `tests/test_gate_target.py`): PR terbuka, bukan draf pada jalur otomatis,
-# kepala PR tidak bergerak sejak CI, semua pemeriksaan hijau pada commit itu,
-# dan bot belum meninjau commit itu. Penanda review hanya dihitung bila
-# penulisnya akun bot — review palsu dari akun lain tidak boleh membungkam
-# gerbang.
+# Dua pekerjaan, bukan satu: `target` memutuskan PR dan commit yang ditinjau
+# (`.github/scripts/gate-target.py`, diuji `tests/test_gate_target.py`), lalu
+# `gate` memakai nomor PR hasil keputusan itu sebagai kunci konkurensi. Tanpa
+# pemisahan ini, grup konkurensi tingkat workflow kosong untuk run PR fork
+# (nomornya belum diketahui) dan dua fork akan saling membatalkan tinjauan.
 name: SDLC agent · gerbang
 
 on:
@@ -35,12 +33,8 @@ permissions:
   issues: write
   pull-requests: write
 
-concurrency:
-  group: sdlc-gate-${{ github.event.pull_request.number || github.event.workflow_run.pull_requests[0].number || inputs.pr }}
-  cancel-in-progress: true
-
 jobs:
-  gate:
+  target:
     if: >-
       github.event_name == 'workflow_dispatch' ||
       github.event.requested_reviewer.login == 'cipansor-bot' ||
@@ -50,7 +44,12 @@ jobs:
        github.event.workflow_run.event == 'pull_request' &&
        github.event.workflow_run.conclusion == 'success')
     runs-on: ubuntu-24.04
-    timeout-minutes: 30
+    timeout-minutes: 10
+    outputs:
+      pr: ${{ steps.decide.outputs.pr }}
+      sha: ${{ steps.decide.outputs.sha }}
+      skip: ${{ steps.decide.outputs.skip }}
+      reason: ${{ steps.decide.outputs.reason }}
     steps:
       - name: Checkout branch default
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
@@ -65,23 +64,42 @@ jobs:
           python-version: '3.12'
 
       - name: Tentukan sasaran
-        id: target
+        id: decide
         env:
           EVENT_PATH: ${{ github.event_path }}
           MANUAL_PR: ${{ inputs.pr }}
           GITHUB_BOT_TOKEN: ${{ secrets.CIPANSOR_BOT_TOKEN }}
         run: python3 .github/scripts/gate-target.py >> "$GITHUB_OUTPUT"
 
+  gate:
+    needs: target
+    if: needs.target.outputs.skip != 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    concurrency:
+      group: sdlc-gate-${{ needs.target.outputs.pr }}
+      cancel-in-progress: true
+    steps:
+      - name: Checkout branch default
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          ref: ${{ github.event.repository.default_branch }}
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Siapkan Python
+        uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5
+        with:
+          python-version: '3.12'
+
       - name: Uji skrip agen
-        if: steps.target.outputs.skip != 'true'
         run: python3 -m unittest discover -s .github/scripts/tests -q
 
       - name: Ambil kode PR sebagai data
         id: fetch
-        if: steps.target.outputs.skip != 'true'
         env:
-          PR: ${{ steps.target.outputs.pr }}
-          SHA: ${{ steps.target.outputs.sha }}
+          PR: ${{ needs.target.outputs.pr }}
+          SHA: ${{ needs.target.outputs.sha }}
         run: |
           git fetch --no-tags origin "+refs/pull/$PR/head:refs/remotes/origin/pr-$PR"
           got=$(git rev-parse "refs/remotes/origin/pr-$PR")
@@ -91,18 +109,18 @@ jobs:
           fi
 
       - name: Pasang OpenHands SDK
-        if: steps.target.outputs.skip != 'true' && steps.fetch.outputs.skip != 'true'
+        if: steps.fetch.outputs.skip != 'true'
         run: |
           python -m pip install --quiet --disable-pip-version-check \
             openhands-sdk openhands-workspace openhands-tools
 
       - name: Gerbang tinjau
-        if: steps.target.outputs.skip != 'true' && steps.fetch.outputs.skip != 'true'
+        if: steps.fetch.outputs.skip != 'true'
         env:
           SDLC_TASK: gerbang
-          SDLC_TARGET_NUMBER: ${{ steps.target.outputs.pr }}
-          SDLC_TARGET_SHA: ${{ steps.target.outputs.sha }}
-          SDLC_PR_REF: origin/pr-${{ steps.target.outputs.pr }}
+          SDLC_TARGET_NUMBER: ${{ needs.target.outputs.pr }}
+          SDLC_TARGET_SHA: ${{ needs.target.outputs.sha }}
+          SDLC_PR_REF: origin/pr-${{ needs.target.outputs.pr }}
           LLM_API_KEY: ${{ secrets.LLM_API_KEY }}
           LLM_MODEL: ${{ vars.SDLC_LLM_MODEL }}
           LLM_BASE_URL: ${{ vars.SDLC_LLM_BASE_URL }}

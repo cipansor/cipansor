@@ -51,9 +51,23 @@ def payload_pull(number=7, sha=SHA, action="review_requested", draft=False):
     }
 
 
+def green_checks(**overrides):
+    """Semua pemeriksaan wajib hijau; `overrides` mengganti sebagian."""
+    checks = [
+        {"id": index + 1, "name": name, "status": "completed", "conclusion": "success"}
+        for index, name in enumerate(gate.REQUIRED_CHECKS)
+    ]
+    for name, (status, conclusion) in overrides.items():
+        checks = [check for check in checks if check["name"] != name]
+        checks.append(
+            {"id": 99, "name": name, "status": status, "conclusion": conclusion}
+        )
+    return checks
+
+
 def routes(number=7, sha=SHA, draft=False, state="open", checks=None, reviews=None):
     if checks is None:
-        checks = [{"name": "Tests", "status": "completed", "conclusion": "success"}]
+        checks = green_checks()
     return {
         f"/repos/{REPO}/pulls/{number}": {
             "number": number,
@@ -98,17 +112,34 @@ class ReadinessTest(unittest.TestCase):
         result = gate.decide("workflow_run", payload_pull(action="completed"), "", api_from(routes()))
         self.assertFalse(result["skip"], result["reason"])
 
-    def test_pending_check_skips(self):
-        checks = [{"name": "E2E Tests (Chromium)", "status": "in_progress", "conclusion": None}]
+    def test_pending_required_check_skips(self):
+        checks = green_checks(**{"E2E Tests (Chromium)": ("in_progress", None)})
         result = gate.decide("workflow_run", payload_pull(action="completed"), "", api_from(routes(checks=checks)))
         self.assertTrue(result["skip"])
-        self.assertIn("belum hijau", result["reason"])
+        self.assertIn("belum selesai", result["reason"])
 
-    def test_own_check_run_does_not_block(self):
-        checks = [
-            {"name": "Tests", "status": "completed", "conclusion": "success"},
-            {"name": "SDLC agent · gerbang", "status": "in_progress", "conclusion": None},
-        ]
+    def test_red_required_check_skips(self):
+        checks = green_checks(**{"Tests": ("completed", "failure")})
+        result = gate.decide("workflow_run", payload_pull(action="completed"), "", api_from(routes(checks=checks)))
+        self.assertTrue(result["skip"])
+        self.assertIn("merah", result["reason"])
+
+    def test_missing_required_check_skips(self):
+        checks = [c for c in green_checks() if c["name"] != "Security"]
+        result = gate.decide("workflow_run", payload_pull(action="completed"), "", api_from(routes(checks=checks)))
+        self.assertTrue(result["skip"])
+        self.assertIn("belum muncul", result["reason"])
+
+    def test_optional_check_failure_does_not_block(self):
+        # `Issue claim` fails on fork PRs and is not a required check; waiting on
+        # it would hold the review forever.
+        checks = green_checks()
+        checks.append(
+            {"id": 98, "name": "Issue claim", "status": "completed", "conclusion": "failure"}
+        )
+        checks.append(
+            {"id": 97, "name": "SDLC agent · gerbang", "status": "in_progress", "conclusion": None}
+        )
         result = gate.decide("workflow_run", payload_pull(action="completed"), "", api_from(routes(checks=checks)))
         self.assertFalse(result["skip"], result["reason"])
 

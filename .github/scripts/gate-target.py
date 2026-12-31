@@ -21,8 +21,19 @@ import urllib.request
 
 BOT_LOGIN = "cipansor-bot"
 MARKER = "sdlc:gerbang:{pr}:{sha}"
-# Pemeriksaan milik gerbang sendiri tidak boleh menahan gerbang berikutnya.
-IGNORED_CHECKS = ("SDLC agent",)
+# Hanya pemeriksaan wajib yang dinilai, sama dengan REQUIRED_CHECKS di
+# `.github/scripts/pr-lifecycle.sh`. Pemeriksaan tambahan (mis. `Issue claim`,
+# yang gagal pada PR dari fork) tidak boleh menahan tinjauan.
+REQUIRED_CHECKS = (
+    "CI scope",
+    "Lint",
+    "Build",
+    "Tests",
+    "Security",
+    "E2E scope",
+    "E2E Tests (Chromium)",
+)
+RED = ("failure", "timed_out", "action_required", "startup_failure", "stale")
 GREEN = ("success", "skipped", "neutral")
 
 
@@ -45,7 +56,8 @@ def _skip(reason: str) -> dict:
     return {"pr": "", "sha": "", "skip": True, "reason": reason}
 
 
-def _checks(api, repo: str, sha: str) -> list[dict]:
+def _latest_required(api, repo: str, sha: str) -> dict[str, dict]:
+    """Nama pemeriksaan wajib -> check-run terbaru untuk commit itu."""
     runs: list[dict] = []
     for page in range(1, 11):
         batch = api(f"/repos/{repo}/commits/{sha}/check-runs?per_page=100&page={page}")
@@ -53,11 +65,15 @@ def _checks(api, repo: str, sha: str) -> list[dict]:
         runs.extend(chunk)
         if len(chunk) < 100:
             break
-    return [
-        run
-        for run in runs
-        if not any((run.get("name") or "").startswith(prefix) for prefix in IGNORED_CHECKS)
-    ]
+    latest: dict[str, dict] = {}
+    for run in runs:
+        name = run.get("name") or ""
+        if name not in REQUIRED_CHECKS:
+            continue
+        previous = latest.get(name)
+        if previous is None or (run.get("id") or 0) >= (previous.get("id") or 0):
+            latest[name] = run
+    return latest
 
 
 def decide(event: str, payload: dict, manual_pr: str, api) -> dict:
@@ -114,17 +130,25 @@ def decide(event: str, payload: dict, manual_pr: str, api) -> dict:
         return _skip(f"commit kepala PR #{number} tidak diketahui")
 
     if not explicit:
-        checks = _checks(api, repo, sha)
-        if not checks:
-            return _skip(f"belum ada pemeriksaan pada {sha[:7]}")
-        waiting = [
-            check
-            for check in checks
-            if check.get("status") != "completed" or check.get("conclusion") not in GREEN
+        latest = _latest_required(api, repo, sha)
+        missing = [name for name in REQUIRED_CHECKS if name not in latest]
+        if missing:
+            return _skip(
+                f"pemeriksaan wajib belum muncul pada {sha[:7]}: " + ", ".join(missing)
+            )
+        red = [name for name in REQUIRED_CHECKS if latest[name].get("conclusion") in RED]
+        if red:
+            return _skip(f"pemeriksaan wajib merah pada {sha[:7]}: " + ", ".join(red))
+        pending = [
+            name
+            for name in REQUIRED_CHECKS
+            if latest[name].get("status") != "completed"
+            or latest[name].get("conclusion") not in GREEN
         ]
-        if waiting:
-            names = ", ".join(sorted(check.get("name") or "?" for check in waiting)[:5])
-            return _skip(f"pemeriksaan belum hijau pada {sha[:7]}: {names}")
+        if pending:
+            return _skip(
+                f"pemeriksaan wajib belum selesai pada {sha[:7]}: " + ", ".join(pending)
+            )
 
     marker = MARKER.format(pr=number, sha=sha)
     reviews = api(f"/repos/{repo}/pulls/{number}/reviews?per_page=100")
