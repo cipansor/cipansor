@@ -35,6 +35,7 @@ export * from "./types/letter-revocation-authority";
 export * from "./types/letter-signing-authority";
 export * from "./types/letter-template";
 export * from "./types/chatbot";
+export * from "./muhadatsah-grading";
 export * from "./public-site";
 export * from "./schemas";
 export * from "./types/marketing";

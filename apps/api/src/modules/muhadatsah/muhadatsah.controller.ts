@@ -1,5 +1,6 @@
 import { Request, Response, NextFunction } from 'express';
 import { muhadatsahService } from './muhadatsah.service';
+import { partnerCandidateParamSchema } from './muhadatsah.schema';
 
 export class MuhadatsahController {
   async list(req: Request, res: Response, next: NextFunction) {
@@ -123,6 +124,16 @@ export class MuhadatsahController {
       const language = req.query.language as string;
       const limit = parseInt(req.query.limit as string) || 10;
       const result = await muhadatsahService.getTopPerformers(req.user!, unitId, language, limit);
+      res.json({ success: true, data: result });
+    } catch (error) {
+      next(error);
+    }
+  }
+
+  async getPartnerCandidate(req: Request, res: Response, next: NextFunction) {
+    try {
+      const { id } = partnerCandidateParamSchema.parse(req.params);
+      const result = await muhadatsahService.getPartnerCandidate(id, req.user!);
       res.json({ success: true, data: result });
     } catch (error) {
       next(error);

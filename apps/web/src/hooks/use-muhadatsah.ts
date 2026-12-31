@@ -149,6 +149,8 @@ export const muhadatsahKeys = {
     [...muhadatsahKeys.all, "student-history", studentId] as const,
   matchPartners: (unitId: string | undefined, language: string) =>
     [...muhadatsahKeys.all, "match-partners", unitId, language] as const,
+  partnerCandidate: (id: string) =>
+    [...muhadatsahKeys.all, "partner-candidate", id] as const,
 };
 
 // ===================
@@ -225,6 +227,12 @@ async function fetchMatchPartners(
     params: { unitId, language },
   });
   return response.data.data as AvailablePartner[];
+}
+
+/** One partner from a link — the same scope and ACTIVE rule as the list. */
+async function fetchPartnerCandidate(id: string) {
+  const response = await api.get(`/muhadatsah/match-partners/${id}`);
+  return response.data.data as AvailablePartner & { unitId: string };
 }
 
 async function createMuhadatsah(input: CreateMuhadatsahInput) {
@@ -325,6 +333,19 @@ export function useMatchPartners(
   });
 }
 
+/**
+ * The santri a "Cari Partner" link names, read from the schedule's own
+ * endpoint. It replaces `useStudent`, which returned the whole profile
+ * (email, attendance, wallet) to fill two fields.
+ */
+export function usePartnerCandidate(id: string | undefined) {
+  return useQuery({
+    queryKey: muhadatsahKeys.partnerCandidate(id ?? ""),
+    queryFn: () => fetchPartnerCandidate(id!),
+    enabled: !!id,
+  });
+}
+
 // ===================
 // MUTATION HOOKS
 // ===================
@@ -361,7 +382,9 @@ export function useDeleteMuhadatsah() {
   return useMutation({
     mutationFn: deleteMuhadatsah,
     onSuccess: () => {
-      queryClient.invalidateQueries({ queryKey: muhadatsahKeys.lists() });
+      // A deleted session also leaves "Jadwal Mendatang", the statistics and
+      // the partner list, so the whole module's cache goes.
+      queryClient.invalidateQueries({ queryKey: muhadatsahKeys.all });
     },
   });
 }

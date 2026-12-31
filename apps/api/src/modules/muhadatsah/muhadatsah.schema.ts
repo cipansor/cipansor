@@ -47,6 +47,12 @@ export const topPerformersQuerySchema = z.object({
   limit: z.coerce.number().min(1).max(50).default(10),
 });
 
+/** The candidate route's `:id` is a santri id; an unvalidated string reached
+ *  the query builder, so a malformed value answered 500 instead of 400. */
+export const partnerCandidateParamSchema = z.object({
+  id: z.string().uuid('Invalid student ID'),
+});
+
 export const matchPartnersQuerySchema = z.object({
   unitId: z.string().uuid('Unit ID is required'),
   language: ConversationLanguageEnum,

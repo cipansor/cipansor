@@ -1,6 +1,7 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import {
   ACTORS,
+  SANTRI_ALUMNI,
   SANTRI_SMA,
   SANTRI_SMP,
   SMA,
@@ -18,6 +19,7 @@ const prismaMock = vi.hoisted(() => ({
   student: { findFirst: vi.fn(), findMany: vi.fn() },
   muhadatsah: {
     findMany: vi.fn(),
+    update: vi.fn(),
     findUnique: vi.fn(),
     count: vi.fn(),
     create: vi.fn(),
@@ -27,6 +29,7 @@ const prismaMock = vi.hoisted(() => ({
 }));
 vi.mock('@/lib/prisma', () => ({ prisma: prismaMock }));
 
+import { STUDENT_STATUS } from '@cipansor/shared';
 import { muhadatsahService } from '../muhadatsah.service';
 
 const input = (studentId: string, extra: Record<string, unknown> = {}) => ({
@@ -70,7 +73,12 @@ describe('a new muhadatsah', () => {
 describe('reading muhadatsah', () => {
   it('partners are offered from the santri the reader reaches', async () => {
     await muhadatsahService.matchPartners(ACTORS.musyrif, undefined, 'Arabic');
-    expect(prismaMock.student.findMany.mock.calls[0][0].where.AND).toEqual([{}, {}]);
+    expect(prismaMock.student.findMany.mock.calls[0][0].where.AND).toEqual([
+      {},
+      {},
+      // Graduation only flips the status, so the list must ask for ACTIVE.
+      { status: STUDENT_STATUS.ACTIVE },
+    ]);
 
     vi.clearAllMocks();
     prismaMock.muhadatsah.findMany.mockResolvedValue([]);
@@ -79,6 +87,7 @@ describe('reading muhadatsah', () => {
     expect(prismaMock.student.findMany.mock.calls[0][0].where.AND).toEqual([
       { unitId: SMP },
       { unitId: SMA },
+      { status: STUDENT_STATUS.ACTIVE },
     ]);
   });
 
@@ -158,5 +167,212 @@ describe('what a muhadatsah answer carries about people', () => {
     const calls = [...m.findMany.mock.calls, ...m.findUnique.mock.calls, ...m.create.mock.calls];
     expect(relationsLoaded(calls)).toBeGreaterThanOrEqual(5);
     expect(unsafeRelations(calls)).toEqual([]);
+  });
+});
+
+describe('a partner has to be an active santri', () => {
+  it('refuses an alumnus handed over by a "Cari Partner" link', async () => {
+    await expect(
+      muhadatsahService.create(
+        input(SANTRI_SMA.id, { partnerId: SANTRI_ALUMNI.id }),
+        ACTORS.musyrif
+      )
+    ).rejects.toMatchObject({ statusCode: 400, message: 'Partner bukan santri aktif' });
+    expect(prismaMock.muhadatsah.create).not.toHaveBeenCalled();
+  });
+
+  it('refuses the same santri twice', async () => {
+    await expect(
+      muhadatsahService.create(input(SANTRI_SMA.id, { partnerId: SANTRI_SMA.id }), ACTORS.musyrif)
+    ).rejects.toMatchObject({ statusCode: 400 });
+  });
+
+  it('reads the partner candidate under the same rules as the list', async () => {
+    // An alumnus is not a candidate, even for the pesantren's staff.
+    await expect(
+      muhadatsahService.getPartnerCandidate(SANTRI_ALUMNI.id, ACTORS.musyrif)
+    ).rejects.toMatchObject({ statusCode: 404 });
+
+    // Nor is a santri outside the reader's scope.
+    await expect(
+      muhadatsahService.getPartnerCandidate(SANTRI_SMA.id, ACTORS.guruSmp)
+    ).rejects.toMatchObject({ statusCode: 404 });
+  });
+
+  it('answers a candidate with a unit and a name, not the student profile', async () => {
+    prismaMock.student.findFirst.mockResolvedValueOnce({
+      id: SANTRI_SMA.id,
+      nis: '2026001',
+      unitId: SMA,
+      status: STUDENT_STATUS.ACTIVE,
+      user: { name: 'Santri SMA' },
+      enrollments: [{ class: { name: 'X-1', level: 'SMA' } }],
+    } as never);
+
+    const candidate = await muhadatsahService.getPartnerCandidate(SANTRI_SMA.id, ACTORS.musyrif);
+
+    expect(candidate).toEqual({
+      id: SANTRI_SMA.id,
+      nis: '2026001',
+      name: 'Santri SMA',
+      unitId: SMA,
+      class: { name: 'X-1', level: 'SMA' },
+    });
+    // The fields the student profile carries but the schedule must not.
+    expect(candidate).not.toHaveProperty('email');
+    expect(candidate).not.toHaveProperty('wallet');
+  });
+});
+
+describe('evaluating a session', () => {
+  const record = (overrides: Record<string, unknown> = {}) => ({
+    id: 'm-1',
+    studentId: SANTRI_SMA.id,
+    status: 'SCHEDULED',
+    fluencyScore: null,
+    grammarScore: null,
+    vocabularyScore: null,
+    pronunciationScore: null,
+    ...overrides,
+  });
+
+  const rubric = (fluency: number) => ({
+    fluencyScore: fluency,
+    grammarScore: fluency,
+    vocabularyScore: fluency,
+    pronunciationScore: fluency,
+  });
+
+  beforeEach(() => {
+    prismaMock.muhadatsah.update.mockImplementation(async (args: { data: object }) => args.data);
+    (prismaMock as unknown as { teacher: { findFirst: () => Promise<unknown> } }).teacher = {
+      findFirst: async () => ({ id: 't-1' }),
+    };
+    prismaMock.muhadatsah.findUnique.mockImplementation(async () => ({
+      ...record(),
+      student: {
+        id: SANTRI_SMA.id,
+        nis: '2026001',
+        user: { name: 'A', email: 'a@x' },
+        enrollments: [],
+      },
+      partner: null,
+      evaluator: null,
+      unit: { id: SMA, name: 'SMA' },
+    }));
+  });
+
+  it('stores the grade the shared table gives — 75 is B, as the preview said', async () => {
+    const saved = await muhadatsahService.evaluate('m-1', rubric(75), ACTORS.musyrif);
+
+    expect(saved).toMatchObject({ totalScore: 75, grade: 'B', status: 'COMPLETED' });
+  });
+
+  it('lets "Edit Penilaian" correct a completed session and recomputes total and grade', async () => {
+    prismaMock.muhadatsah.findUnique.mockImplementation(async () => ({
+      ...record({ status: 'COMPLETED', totalScore: 80, grade: 'B' }),
+      student: {
+        id: SANTRI_SMA.id,
+        nis: '2026001',
+        user: { name: 'A', email: 'a@x' },
+        enrollments: [],
+      },
+      partner: null,
+      evaluator: null,
+      unit: { id: SMA, name: 'SMA' },
+    }));
+
+    const saved = await muhadatsahService.evaluate('m-1', rubric(85), ACTORS.musyrif);
+
+    expect(saved).toMatchObject({ totalScore: 85, grade: 'B' });
+    // A correction below a band moves the grade with the score.
+    const lowered = await muhadatsahService.evaluate('m-1', rubric(60), ACTORS.musyrif);
+    expect(lowered).toMatchObject({ totalScore: 60, grade: 'C' });
+  });
+
+  it('keeps the stored grade when the correction only touches the note', async () => {
+    // Scored under the old thresholds: 75 stored as C. Fixing the note must not
+    // re-grade it to B, which is what the new table would say.
+    prismaMock.muhadatsah.findUnique.mockImplementation(async () => ({
+      ...record({
+        status: 'COMPLETED',
+        totalScore: 75,
+        grade: 'C',
+        ...rubric(75),
+      }),
+      student: {
+        id: SANTRI_SMA.id,
+        nis: '2026001',
+        user: { name: 'A', email: 'a@x' },
+        enrollments: [],
+      },
+      partner: null,
+      evaluator: null,
+      unit: { id: SMA, name: 'SMA' },
+    }));
+
+    const saved = await muhadatsahService.evaluate(
+      'm-1',
+      { ...rubric(75), feedback: 'Catatan diperbaiki' },
+      ACTORS.musyrif
+    );
+
+    expect(saved).toMatchObject({ totalScore: 75, grade: 'C' });
+  });
+
+  it('keeps the first evaluator and scoring time when a correction is saved', async () => {
+    // An admin without a teacher profile correcting the note used to blank the
+    // evaluator and stamp the correction as the scoring time.
+    prismaMock.muhadatsah.findUnique.mockImplementation(async () => ({
+      ...record({
+        status: 'COMPLETED',
+        totalScore: 80,
+        grade: 'B',
+        evaluatorId: 't-old',
+        evaluatedAt: new Date('2026-12-01T02:00:00.000Z'),
+        ...rubric(80),
+      }),
+      student: {
+        id: SANTRI_SMA.id,
+        nis: '2026001',
+        user: { name: 'A', email: 'a@x' },
+        enrollments: [],
+      },
+      partner: null,
+      evaluator: null,
+      unit: { id: SMA, name: 'SMA' },
+    }));
+    (prismaMock as unknown as { teacher: { findFirst: () => Promise<unknown> } }).teacher = {
+      findFirst: async () => null,
+    };
+
+    const saved = (await muhadatsahService.evaluate(
+      'm-1',
+      rubric(85),
+      ACTORS.musyrif
+    )) as unknown as { evaluatorId?: string; evaluatedAt?: Date };
+
+    expect(saved.evaluatorId).toBeUndefined();
+    expect(saved.evaluatedAt).toBeUndefined();
+  });
+
+  it('still refuses to score a cancelled session', async () => {
+    prismaMock.muhadatsah.findUnique.mockImplementation(async () => ({
+      ...record({ status: 'CANCELLED' }),
+      student: {
+        id: SANTRI_SMA.id,
+        nis: '2026001',
+        user: { name: 'A', email: 'a@x' },
+        enrollments: [],
+      },
+      partner: null,
+      evaluator: null,
+      unit: { id: SMA, name: 'SMA' },
+    }));
+
+    await expect(
+      muhadatsahService.evaluate('m-1', rubric(80), ACTORS.musyrif)
+    ).rejects.toMatchObject({ statusCode: 409 });
+    expect(prismaMock.muhadatsah.update).not.toHaveBeenCalled();
   });
 });
