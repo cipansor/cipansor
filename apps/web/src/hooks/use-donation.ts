@@ -324,7 +324,7 @@ export function useDonationStats() {
   });
 }
 
-export function useDonationMonthlyReport(year: number) {
+export function useDonationMonthlyReport(year: number, enabled = true) {
   return useQuery({
     queryKey: ["donation", "monthly-report", year],
     queryFn: async () => {
@@ -334,6 +334,7 @@ export function useDonationMonthlyReport(year: number) {
       );
       return donationMonthlyReportSchema.parse(response.data.data);
     },
+    enabled,
   });
 }
 

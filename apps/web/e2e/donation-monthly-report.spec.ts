@@ -1,6 +1,7 @@
 import { test, expect } from "@playwright/test";
 import { apiLogin, injectSession, SEED_USERS } from "./helpers/auth-api";
 import { gotoAuthedPage, waitForLoadingComplete } from "./helpers/page-helpers";
+import { DEMO_ACCOUNTS } from "@cipansor/shared";
 
 /**
  * The monthly donation report is read on the portal (Donasi & Infak →
@@ -180,3 +181,42 @@ test("a failed report says so and Coba lagi recovers", async ({ page }) => {
   await expect(page.getByText(/Total donasi terverifikasi/)).toBeVisible();
   await expect(page.getByText("Rp 2.500.000")).toBeVisible();
 });
+
+/**
+ * Komite and alumni open Donasi & Infak from their own menu, but
+ * `GET /donation/monthly-report` authorizes the legacy admin/staff buckets and
+ * those codes have no bucket. The tab used to be offered anyway and answered
+ * 403 on every open; it must not be rendered, and the report must not even be
+ * requested.
+ */
+for (const email of [
+  "smpit.alumni@cipansor.or.id",
+  "smpit.komite@cipansor.or.id",
+]) {
+  test(`${email} is not offered the monthly report tab`, async ({ page }) => {
+    const account = DEMO_ACCOUNTS.find((a) => a.email === email);
+    if (!account) throw new Error(`No demo account for ${email}`);
+    const session = await apiLogin({
+      email: account.email,
+      password: account.password,
+    });
+    await injectSession(page, session);
+
+    const reportRequests: string[] = [];
+    page.on("request", (request) => {
+      if (request.url().includes("/donation/monthly-report")) {
+        reportRequests.push(request.url());
+      }
+    });
+
+    await gotoAuthedPage(page, "/donation", /Donasi & Infak/i);
+    await waitForLoadingComplete(page);
+
+    await expect(page.getByRole("tab", { name: "Campaign" })).toBeVisible();
+    await expect(page.getByRole("tab", { name: "Donasi" })).toBeVisible();
+    await expect(
+      page.getByRole("tab", { name: "Laporan Bulanan" }),
+    ).toHaveCount(0);
+    expect(reportRequests).toEqual([]);
+  });
+}

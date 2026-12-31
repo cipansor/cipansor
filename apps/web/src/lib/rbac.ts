@@ -15,6 +15,8 @@
  * `LEGACY_ROLE_EXPANSION`. If you add a RoleCode there, mirror it here.
  */
 
+import { LEGACY_ROLE_EXPANSION } from "@cipansor/shared";
+
 /** The six coarse buckets the route/dashboard maps are keyed on. */
 export type LegacyRole =
   "SUPER_ADMIN" | "UNIT_ADMIN" | "TEACHER" | "STAFF" | "STUDENT" | "PARENT";
@@ -405,6 +407,35 @@ export function getEffectiveRole(
     return deriveLegacyRole(user.role);
   }
   return undefined;
+}
+
+/**
+ * Does the user's active RoleCode pass an API `authorize(...)` list?
+ *
+ * Mirrors the API's `expandRoleCodes()`: each legacy bucket in `allowed`
+ * expands to the RoleCodes it admits, and the bucket name itself passes.
+ * Komite and alumni have no bucket, so a route guarded by legacy buckets
+ * refuses them — the API compares the token's RoleCode, never the persisted
+ * legacy column the web falls back to in `getEffectiveRole()`. Use this to
+ * hide a part of a page that would otherwise always answer 403.
+ */
+export function hasAuthorizedRole(
+  user: RbacUser | null | undefined,
+  allowed: readonly string[],
+): boolean {
+  if (!user) return false;
+  const code =
+    getActiveRoleCode(user) ??
+    (typeof user.role === "string" ? user.role : undefined);
+  if (!code) return false;
+
+  const expanded = new Set<string>();
+  for (const role of allowed) {
+    const bucket = LEGACY_ROLE_EXPANSION[role as LegacyRole];
+    if (bucket) bucket.forEach((roleCode) => expanded.add(roleCode));
+    expanded.add(role);
+  }
+  return expanded.has(code);
 }
 
 /**
