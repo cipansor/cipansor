@@ -127,8 +127,33 @@ describe('SDLC agent workflows', () => {
     // Without this trigger, a green head nobody re-requests is never reviewed.
     const run = gate.on.workflow_run as { workflows: string[]; types: string[] };
     expect(run.workflows).toContain('CI');
+    // E2E is a separate workflow: a gate that only hears CI reviews a head whose
+    // required checks are still running.
+    expect(run.workflows).toContain('E2E Tests');
     expect(run.types).toContain('completed');
     expect(jobOf(gate).if).toContain("workflow_run.conclusion == 'success'");
+    const target = gate.on.pull_request_target as { types: string[] };
+    expect(target.types).toContain('ready_for_review');
+  });
+
+  it('pins the reviewed commit to the one the checks ran on', () => {
+    // gate-target.py resolves the PR head and refuses a head that moved since
+    // CI; the fetch step then re-checks the fetched ref against that SHA so the
+    // code read is the code the checks passed.
+    const steps = jobOf(gate).steps;
+    const decide = steps.find((step) => (step.run ?? '').includes('gate-target.py'));
+    expect(decide, 'the decision must live in gate-target.py').toBeDefined();
+    const fetch = steps.find((step) => (step.run ?? '').includes('git rev-parse'));
+    expect(fetch?.run).toContain('refs/remotes/origin/pr-');
+  });
+
+  it('keeps the decision script and its tests', () => {
+    const decision = resolve(ROOT, '.github', 'scripts', 'gate-target.py');
+    expect(existsSync(decision)).toBe(true);
+    expect(readFileSync(decision, 'utf8')).toContain('BOT_LOGIN');
+    expect(existsSync(resolve(ROOT, '.github', 'scripts', 'tests', 'test_gate_target.py'))).toBe(
+      true
+    );
   });
 
   it('runs the agent script tests before spending an LLM call', () => {

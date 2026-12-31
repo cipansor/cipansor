@@ -841,10 +841,18 @@ menjadi kontrak prompt itu.
 | Workflow           | Pemicu                                              | Tugas             |
 | ------------------ | --------------------------------------------------- | ----------------- |
 | `agent-triage.yml` | `issues: opened, edited, labeled` (aktor bukan bot) | `prompts/triase`  |
-| `agent-gate.yml`   | `pull_request_target`: reviewer `cipansor-bot` diminta, atau label `tinjau`; `workflow_run` CI hijau | `prompts/gerbang` |
+| `agent-gate.yml`   | `pull_request_target`: reviewer `cipansor-bot` diminta, label `tinjau`, atau draf ditandai siap; `workflow_run` CI **dan** E2E selesai | `prompts/gerbang` |
 
 Keduanya `workflow_dispatch` juga, untuk memutar ulang satu sasaran dengan
 tangan.
+
+Kelayakan ditinjau diputuskan `.github/scripts/gate-target.py` (diuji
+`tests/test_gate_target.py`): PR terbuka, bukan draf pada jalur otomatis, kepala
+PR tidak bergerak sejak CI, semua pemeriksaan hijau pada commit itu, dan bot
+belum meninjau commit itu. Penanda `<!-- sdlc:gerbang:<pr>:<sha> -->` hanya
+dihitung bila penulisnya akun bot — review palsu dari akun lain tidak boleh
+membungkam gerbang. SHA yang diputuskan ikut dikirim ke agen, dan langkah
+`git fetch` memeriksa ulang bahwa ref yang diambil masih menunjuk SHA itu.
 
 **Kode PR tidak pernah dieksekusi.** Gerbang meng-checkout branch default
 (tepercaya) dan mengambil kepala PR sebagai data (`git fetch refs/pull/<n>/head`),

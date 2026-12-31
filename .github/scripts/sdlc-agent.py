@@ -76,6 +76,8 @@ def target_block(payload: dict) -> str:
     ]
     if head_sha:
         lines.append(f"- head_sha: {head_sha}")
+    if env("SDLC_TARGET_SHA"):
+        lines.append(f"- sha_ditinjau: {env('SDLC_TARGET_SHA')}")
     if env("SDLC_PR_REF"):
         lines.append(
             f"- kode_pr: {env('SDLC_PR_REF')} "
