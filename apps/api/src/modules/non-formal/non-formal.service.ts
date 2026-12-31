@@ -2,6 +2,7 @@ import { prisma } from '../../lib/prisma';
 import { CreateCourseInput, UpdateCourseInput, EnrollCourseInput } from './non-formal.schema';
 import { Prisma } from '@prisma/client';
 import { dayDate, wibDayOf, wibMonthYear } from '../../utils/wib';
+import { wholeRupiah } from '../../utils/invoice-balance';
 
 export const courseService = {
   async findAll(unitId?: string) {
@@ -89,7 +90,7 @@ export const courseService = {
               unitId: course.unitId,
               name: 'Biaya Kursus',
               code: 'COURSE',
-              amount: course.price,
+              amount: wholeRupiah(course.price),
               isActive: true,
             },
           });
@@ -111,7 +112,7 @@ export const courseService = {
         const invoice = await tx.invoice.create({
           data: {
             invoiceNumber,
-            amount: course.price,
+            amount: wholeRupiah(course.price),
             // A date-only column (`Invoice.dueDate`): the WIB day 7 days from
             // now, at midnight UTC, so a reader that stringifies it without a
             // timezone and a filter that bounds it with a UTC first-of-month

@@ -28,6 +28,12 @@ import { assertStudentInScope, type ScopeActor } from '@/utils/student-scope';
 import { CLASS_ENROLLMENT_STATUS, STUDENT_STATUS } from '@cipansor/shared';
 import { nisMapForUnit } from '@/utils/student-nis';
 import { wibMonthYear, wibDate, dayDate, utcMonthRange, wibOverdueCutoff } from '@/utils/wib';
+import {
+  invoiceBalance,
+  roundingWriteOff,
+  settlementAmount,
+  wholeRupiah,
+} from '@/utils/invoice-balance';
 
 // =====================================
 // PAYMENT TYPE SERVICE
@@ -700,8 +706,13 @@ export async function submitPaymentProof(
     }
   }
 
-  const remaining = invoice.amount.sub(invoice.paidAmount);
-  if (new Prisma.Decimal(input.amount).gt(remaining)) {
+  // The bill is settled by its rounded balance, so that — not the raw decimal
+  // balance — is what a payment may not exceed (#1188).
+  const payable = settlementAmount(invoice);
+  if (new Prisma.Decimal(input.amount).lte(0)) {
+    throw new Error('Amount must be greater than zero');
+  }
+  if (new Prisma.Decimal(input.amount).gt(payable)) {
     throw new Error('Amount exceeds the remaining invoice balance');
   }
 
@@ -872,13 +883,26 @@ export async function verifyPayment(
 
     const invoice = payment.invoice;
     const newPaidAmount = invoice.paidAmount.add(payment.amount);
-    const newStatus: PaymentStatus = newPaidAmount.gte(invoice.amount)
-      ? PaymentStatus.PAID
-      : PaymentStatus.PARTIAL;
+    // Paying the rounded balance settles the bill: the sub-rupiah remainder is
+    // recorded as an adjustment instead of leaving a debt that cannot be paid.
+    const balanceAfter = invoiceBalance({
+      amount: invoice.amount,
+      paidAmount: newPaidAmount,
+      roundingAdjustment: invoice.roundingAdjustment,
+    });
+    const writeOff = roundingWriteOff(balanceAfter);
+    const newStatus: PaymentStatus = writeOff !== null ? PaymentStatus.PAID : PaymentStatus.PARTIAL;
 
     await tx.invoice.update({
       where: { id: invoice.id },
-      data: { paidAmount: newPaidAmount, status: newStatus },
+      data: {
+        paidAmount: newPaidAmount,
+        status: newStatus,
+        ...(writeOff !== null &&
+          !writeOff.isZero() && {
+            roundingAdjustment: new Prisma.Decimal(invoice.roundingAdjustment ?? 0).add(writeOff),
+          }),
+      },
     });
 
     // Ledger posting (same double entry as direct payments)
@@ -1096,7 +1120,11 @@ export async function getStudentFinanceSummary(studentId: string, actor: ScopeAc
 
   const total = invoices.reduce((sum, inv) => sum.add(inv.amount), new Prisma.Decimal(0));
   const paid = invoices.reduce((sum, inv) => sum.add(inv.paidAmount), new Prisma.Decimal(0));
-  const pending = total.sub(paid);
+  const rounding = invoices.reduce(
+    (sum, inv) => sum.add(inv.roundingAdjustment),
+    new Prisma.Decimal(0)
+  );
+  const pending = total.sub(paid).sub(rounding);
 
   const overdue = invoices.filter(
     (inv) =>
@@ -1109,7 +1137,10 @@ export async function getStudentFinanceSummary(studentId: string, actor: ScopeAc
     paid: paid.toNumber(),
     pending: pending.toNumber(),
     overdueCount: overdue.length,
-    overdueAmount: overdue.reduce((sum, inv) => sum + inv.amount.sub(inv.paidAmount).toNumber(), 0),
+    overdueAmount: overdue.reduce(
+      (sum, inv) => sum + inv.amount.sub(inv.paidAmount).sub(inv.roundingAdjustment).toNumber(),
+      0
+    ),
   };
 }
 
@@ -1185,6 +1216,7 @@ export async function getFinancialSummary(currentUser: VerifierContext, academic
       select: {
         amount: true,
         paidAmount: true,
+        roundingAdjustment: true,
         status: true,
         dueDate: true,
         paymentType: { select: { name: true } },
@@ -1208,6 +1240,7 @@ export async function getFinancialSummary(currentUser: VerifierContext, academic
   const zero = new Prisma.Decimal(0);
   let totalBilled = zero;
   let totalPaid = zero;
+  let totalRounding = zero;
   let totalOverdue = zero;
 
   const byType = new Map<string, { total: Prisma.Decimal; paid: Prisma.Decimal }>();
@@ -1215,8 +1248,9 @@ export async function getFinancialSummary(currentUser: VerifierContext, academic
   for (const inv of invoices) {
     totalBilled = totalBilled.add(inv.amount);
     totalPaid = totalPaid.add(inv.paidAmount);
+    totalRounding = totalRounding.add(inv.roundingAdjustment);
 
-    const unpaid = inv.amount.sub(inv.paidAmount);
+    const unpaid = inv.amount.sub(inv.paidAmount).sub(inv.roundingAdjustment);
     const isSettled = inv.status === PaymentStatus.PAID;
     if (!isSettled && inv.dueDate < overdueCutoff && unpaid.gt(0)) {
       totalOverdue = totalOverdue.add(unpaid);
@@ -1233,7 +1267,7 @@ export async function getFinancialSummary(currentUser: VerifierContext, academic
   return {
     totalBilled: totalBilled.toNumber(),
     totalPaid: totalPaid.toNumber(),
-    totalOutstanding: totalBilled.sub(totalPaid).toNumber(),
+    totalOutstanding: totalBilled.sub(totalPaid).sub(totalRounding).toNumber(),
     totalOverdue: totalOverdue.toNumber(),
     billsByType: Array.from(byType.entries())
       .map(([type, v]) => ({
@@ -1588,7 +1622,7 @@ export async function generateBulkSppInvoices(data: {
           studentId: student.id,
           paymentTypeId,
           invoiceNumber,
-          amount: paymentType.amount,
+          amount: wholeRupiah(paymentType.amount),
           dueDate,
           period,
           notes: `Tagihan ${paymentType.name} untuk ${period}`,
@@ -1679,7 +1713,7 @@ export async function generateRecurringBills(at: Date = new Date()) {
             studentId: student.id,
             paymentTypeId: paymentType.id,
             invoiceNumber,
-            amount: paymentType.amount,
+            amount: wholeRupiah(paymentType.amount),
             dueDate,
             period,
             notes: `Tagihan ${paymentType.name} otomatis untuk ${period}`,

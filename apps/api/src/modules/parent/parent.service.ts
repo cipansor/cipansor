@@ -633,12 +633,20 @@ export class ParentService {
       totalInvoices: invoices.length,
       totalAmount: invoices.reduce((sum, inv) => sum + Number(inv.amount), 0),
       totalPaid: invoices.reduce((sum, inv) => sum + Number(inv.paidAmount), 0),
+      // A settled bill carries a sub-rupiah rounding adjustment, so the
+      // outstanding total is what the invoices still ask for — not the raw
+      // amount minus payments (#1188).
+      totalRoundingAdjustment: invoices.reduce(
+        (sum, inv) => sum + Number(inv.roundingAdjustment),
+        0
+      ),
       totalOutstanding: 0,
       pendingCount: 0,
       overdueCount: 0,
     };
 
-    summary.totalOutstanding = summary.totalAmount - summary.totalPaid;
+    summary.totalOutstanding =
+      summary.totalAmount - summary.totalPaid - summary.totalRoundingAdjustment;
     summary.pendingCount = invoices.filter(
       (inv) => inv.status === 'PENDING' || inv.status === 'PARTIAL'
     ).length;

@@ -254,6 +254,7 @@ describe('getStudentFinanceSummary hanya untuk santri dalam cakupan', () => {
       {
         amount: new Prisma.Decimal(100),
         paidAmount: new Prisma.Decimal(40),
+        roundingAdjustment: new Prisma.Decimal(0),
         status: 'PARTIAL',
         dueDate: new Date('2099-01-01'),
       },

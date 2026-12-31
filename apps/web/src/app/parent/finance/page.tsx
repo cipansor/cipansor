@@ -69,6 +69,8 @@ interface Invoice {
   invoiceNumber: string;
   amount: number;
   paidAmount: number;
+  /** Sub-rupiah remainder written off when the bill was settled. */
+  roundingAdjustment?: number;
   dueDate: string;
   status: string;
   paymentType: {
@@ -155,7 +157,9 @@ function UploadProofDialog({
   const [submitting, setSubmitting] = useState(false);
 
   const remaining = invoice
-    ? Number(invoice.amount) - Number(invoice.paidAmount)
+    ? Number(invoice.amount) -
+      Number(invoice.paidAmount) -
+      Number(invoice.roundingAdjustment ?? 0)
     : 0;
   // Proofs are whole rupiah too; an old fractional bill is settled by paying
   // its rounded balance (#1188).
@@ -612,7 +616,8 @@ export default function FinancePage() {
                                     Sisa:{" "}
                                     {formatCurrency(
                                       Number(invoice.amount) -
-                                        Number(invoice.paidAmount),
+                                        Number(invoice.paidAmount) -
+                                        Number(invoice.roundingAdjustment ?? 0),
                                     )}
                                   </p>
                                 )}

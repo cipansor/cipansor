@@ -132,6 +132,149 @@ describe('submitPaymentProof', () => {
   });
 });
 
+describe('settling a bill that carries sen (#1188)', () => {
+  // A legacy bill can end in sen while every payment is whole rupiah. The rule
+  // is one: the balance is paid by its rounded amount, and the sub-rupiah
+  // difference is written off at settlement — a rounded-up payment used to be
+  // rejected as larger than the balance, a rounded-down one left a debt of a
+  // few cents that could never be paid.
+  const senBill = {
+    ...baseInvoice,
+    amount: new Prisma.Decimal('500000.63'),
+    paidAmount: new Prisma.Decimal(0),
+    roundingAdjustment: new Prisma.Decimal(0),
+  };
+
+  beforeEach(() => {
+    vi.clearAllMocks();
+    mocked.payment.update.mockImplementation(({ data }: any) =>
+      Promise.resolve({ ...paymentInStatus('X'), ...data })
+    );
+    mocked.payment.findUnique.mockResolvedValue({
+      ...paymentInStatus('FINAL_APPROVED'),
+      invoice: {
+        ...senBill,
+        student: { userId: 'student-user-1', parents: [{ parentId: 'parent-1' }] },
+      },
+      rejectionReason: null,
+    });
+  });
+
+  it('accepts the rounded-up balance a parent actually pays', async () => {
+    mocked.invoice.findUnique.mockResolvedValue(senBill);
+    mocked.payment.create.mockResolvedValue({ id: 'pay-1' });
+
+    await submitPaymentProof(
+      {
+        invoiceId: 'inv-1',
+        amount: 500001,
+        method: 'BANK_TRANSFER' as any,
+        proofUrl: 'https://files.example/proof.jpg',
+      },
+      { sub: 'student-user-1', role: 'STUDENT', unitId: null }
+    );
+
+    expect(mocked.payment.create).toHaveBeenCalledWith(
+      expect.objectContaining({
+        data: expect.objectContaining({ amount: new Prisma.Decimal(500001) }),
+      })
+    );
+  });
+
+  it('still refuses more than the rounded balance', async () => {
+    mocked.invoice.findUnique.mockResolvedValue(senBill);
+
+    await expect(
+      submitPaymentProof(
+        {
+          invoiceId: 'inv-1',
+          amount: 500002,
+          method: 'BANK_TRANSFER' as any,
+          proofUrl: 'https://files.example/proof.jpg',
+        },
+        { sub: 'student-user-1', role: 'STUDENT', unitId: null }
+      )
+    ).rejects.toThrow(/remaining/);
+    expect(mocked.payment.create).not.toHaveBeenCalled();
+  });
+
+  it('writes off the remainder when the payment rounds down', async () => {
+    // Rp 41.666,37 owed, Rp 41.666 paid: the 37 sen is an adjustment, not a debt.
+    mocked.payment.findUnique.mockResolvedValueOnce(
+      paymentInStatus('TU_APPROVED', {
+        tuVerifiedById: 'staff-1',
+        amount: new Prisma.Decimal(41666),
+        invoice: {
+          ...baseInvoice,
+          amount: new Prisma.Decimal('41666.37'),
+          paidAmount: new Prisma.Decimal(0),
+          roundingAdjustment: new Prisma.Decimal(0),
+        },
+      })
+    );
+
+    await verifyPayment('pay-1', 'FINAL_APPROVE', unitAdmin);
+
+    expect(mocked.invoice.update).toHaveBeenCalledWith(
+      expect.objectContaining({
+        data: expect.objectContaining({
+          status: 'PAID',
+          paidAmount: new Prisma.Decimal(41666),
+          roundingAdjustment: new Prisma.Decimal('0.37'),
+        }),
+      })
+    );
+  });
+
+  it('absorbs the half rupiah when the payment rounds up', async () => {
+    // Rp 41.666,63 owed, Rp 41.667 paid: the extra 37 sen is absorbed, and the
+    // bill is settled instead of staying PARTIAL with a negative balance.
+    mocked.payment.findUnique.mockResolvedValueOnce(
+      paymentInStatus('TU_APPROVED', {
+        tuVerifiedById: 'staff-1',
+        amount: new Prisma.Decimal(41667),
+        invoice: {
+          ...baseInvoice,
+          amount: new Prisma.Decimal('41666.63'),
+          paidAmount: new Prisma.Decimal(0),
+          roundingAdjustment: new Prisma.Decimal(0),
+        },
+      })
+    );
+
+    await verifyPayment('pay-1', 'FINAL_APPROVE', unitAdmin);
+
+    expect(mocked.invoice.update).toHaveBeenCalledWith(
+      expect.objectContaining({
+        data: expect.objectContaining({
+          status: 'PAID',
+          paidAmount: new Prisma.Decimal(41667),
+          roundingAdjustment: new Prisma.Decimal('-0.37'),
+        }),
+      })
+    );
+  });
+
+  it('leaves a real shortfall PARTIAL, not rounded away', async () => {
+    mocked.payment.findUnique.mockResolvedValueOnce(
+      paymentInStatus('TU_APPROVED', {
+        tuVerifiedById: 'staff-1',
+        amount: new Prisma.Decimal(400000),
+      })
+    );
+
+    await verifyPayment('pay-1', 'FINAL_APPROVE', unitAdmin);
+
+    expect(mocked.invoice.update).toHaveBeenCalledWith(
+      expect.objectContaining({
+        data: expect.objectContaining({ status: 'PARTIAL' }),
+      })
+    );
+    const { data } = mocked.invoice.update.mock.calls[0][0];
+    expect(data.roundingAdjustment).toBeUndefined();
+  });
+});
+
 describe('verifyPayment state machine', () => {
   beforeEach(() => {
     vi.clearAllMocks();
