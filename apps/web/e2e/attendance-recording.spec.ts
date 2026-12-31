@@ -98,19 +98,6 @@ const registerOf = async (classId: string, session = admin) =>
 const followers: AuthSession[] = [];
 const followUpClasses: string[] = [];
 
-/**
- * Every record of one class's register today, whoever wrote it. `purge` below
- * only removes what this file's own accounts wrote, and `attendance-module`
- * saves a register as the super admin for whichever class its select offers
- * first — so SD 1A's day can hold a row this file does not recognise, and the
- * first save would then *update* instead of create.
- */
-const clearRegister = async (classId: string) => {
-  for (const row of await registerOf(classId)) {
-    await apiRequest(admin, "DELETE", `/attendance/${row.id}`);
-  }
-};
-
 /** Today's records of the classes written by the accounts in this file. */
 const purge = async () => {
   const writers = new Set(
@@ -161,9 +148,16 @@ test.beforeAll(async () => {
     "GET",
     `/classes/${class1A}/enrollments`,
   );
-  const first = enrolled.data[0]?.student;
-  expect(first, "the seed enrols pupils in SD 1A").toBeTruthy();
-  pupil = { id: first.id, name: first.user?.name ?? "" };
+  // A pupil with no mark today, so the first save of the register *creates*
+  // their row. The register is shared with `attendance-module` and with anyone
+  // using the seeded local stack, and emptying it to make room deleted their
+  // work; picking a free pupil needs no deletion at all.
+  const marked = new Set(
+    (await registerOf(class1A)).map((row) => row.studentId),
+  );
+  const free = enrolled.data.find((entry) => !marked.has(entry.student.id));
+  expect(free, "the seed enrols an unmarked pupil in SD 1A").toBeTruthy();
+  pupil = { id: free!.student.id, name: free!.student.user?.name ?? "" };
 
   await purge();
 });
@@ -175,7 +169,6 @@ test.afterAll(async () => {
 test("the wali kelas takes the register (Mengajar → Absensi → Isi Absensi Harian)", async ({
   page,
 }) => {
-  await clearRegister(class1A);
   await injectSession(page, wali);
   await page.goto("/attendance");
   await page.getByRole("link", { name: "Isi Absensi Harian" }).click();

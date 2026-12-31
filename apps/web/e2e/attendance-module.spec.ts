@@ -9,29 +9,35 @@ import { SEED_USERS, apiLogin, apiRequest } from "./helpers/auth-api";
 
 /**
  * These tests save a real register as the super admin, for whichever class the
- * select offers first. `attendance-recording` asserts that the wali kelas's
- * first save of the day *creates* the rows of SD 1A, so a row left here makes
- * that save an update and fails it. Clear the super admin's marks for today
- * once each test is done.
+ * select offers first. Whatever they write is removed afterwards so the shared
+ * day stays as the developer left it.
+ *
+ * Only rows that appear *after* the test started are removed: the local stack
+ * is a seeded database a person may also be using, and a register typed in by
+ * hand carries the same recorder as the test's own rows. A read-only test adds
+ * no row, so it deletes none.
  */
-const clearTodaysMarks = async () => {
-  const session = await apiLogin(SEED_USERS.superAdmin);
+const todaysMarks = async (session: Awaited<ReturnType<typeof apiLogin>>) => {
   const today = new Date().toLocaleDateString("en-CA", {
     timeZone: "Asia/Jakarta",
   });
-  const rows = (
+  return (
     await apiRequest<{ data: { id: string; recordedBy?: { id: string } }[] }>(
       session,
       "GET",
       `/attendance?date=${today}&limit=100`,
     )
   ).data;
-  for (const row of rows) {
-    if (row.recordedBy?.id === session.user.id) {
-      await apiRequest(session, "DELETE", `/attendance/${row.id}`).catch(
-        () => undefined,
-      );
-    }
+};
+
+const removeMarksWrittenSince = async (known: Set<string>) => {
+  const session = await apiLogin(SEED_USERS.superAdmin);
+  for (const row of await todaysMarks(session)) {
+    if (known.has(row.id)) continue;
+    if (row.recordedBy?.id !== session.user.id) continue;
+    await apiRequest(session, "DELETE", `/attendance/${row.id}`).catch(
+      () => undefined,
+    );
   }
 };
 
@@ -41,8 +47,15 @@ const clearTodaysMarks = async () => {
  */
 
 test.describe("Attendance - Daily Marking", () => {
+  let marksBefore = new Set<string>();
+
+  test.beforeEach(async () => {
+    const session = await apiLogin(SEED_USERS.superAdmin);
+    marksBefore = new Set((await todaysMarks(session)).map((row) => row.id));
+  });
+
   test.afterEach(async () => {
-    await clearTodaysMarks().catch(() => undefined);
+    await removeMarksWrittenSince(marksBefore).catch(() => undefined);
   });
 
   test.beforeEach(async ({ page }) => {

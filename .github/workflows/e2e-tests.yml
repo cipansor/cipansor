@@ -221,7 +221,7 @@ jobs:
       # that finished (see e2e-report.mjs).
       - name: Check the E2E skip ratchet
         if: always()
-        run: node apps/web/scripts/e2e-report.mjs
+        run: node apps/web/scripts/e2e-report.mjs --full-suite
 
       - name: Stop API
         if: always()
@@ -477,7 +477,7 @@ jobs:
       # the runner never reached for entries that should be removed.
       - name: Check the E2E skip ratchet (${{ matrix.browser }})
         if: always()
-        run: node apps/web/scripts/e2e-report.mjs
+        run: node apps/web/scripts/e2e-report.mjs --full-suite
 
       - name: Stop API
         if: always()

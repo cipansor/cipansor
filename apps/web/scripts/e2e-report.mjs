@@ -183,7 +183,7 @@ function baselineEntries(baseline) {
  * which would otherwise look like "no longer skipped" and fail a job that is
  * already red for the real reason.
  */
-export function compare(report, baseline = {}) {
+export function compare(report, baseline = {}, options = {}) {
   const tests = collectTests(report);
   const projects = [...new Set(tests.map((test) => test.project))].sort();
   const skipped = tests.filter(
@@ -237,7 +237,10 @@ export function compare(report, baseline = {}) {
     if (complete) {
       for (const entry of pinned) {
         if (isOptionalEntry(entry)) continue;
-        if (!runFiles.has(entry.file)) continue;
+        // A targeted run only knows the specs it ran; a full-suite run knows
+        // every spec, so an entry whose file is gone has no run left in which
+        // it could ever be skipped again and must be removed.
+        if (!options.fullSuite && !runFiles.has(entry.file)) continue;
         if (!actualKeys.has(entryKey(entry))) {
           stale.push({ ...entry, project });
         }
@@ -498,6 +501,7 @@ function parseArgs(argv) {
     baseline: DEFAULT_BASELINE,
     updateBaseline: false,
     comment: false,
+    fullSuite: process.env.E2E_FULL_SUITE === "1",
     help: false,
   };
   for (let i = 0; i < argv.length; i += 1) {
@@ -505,6 +509,7 @@ function parseArgs(argv) {
     if (arg === "--results") args.results = resolve(argv[++i]);
     else if (arg === "--baseline") args.baseline = resolve(argv[++i]);
     else if (arg === "--update-baseline") args.updateBaseline = true;
+    else if (arg === "--full-suite") args.fullSuite = true;
     else if (arg === "--comment") args.comment = true;
     else if (arg === "--help" || arg === "-h") args.help = true;
     else throw new Error(`unknown argument: ${arg}`);
@@ -519,6 +524,9 @@ function usage() {
     "  --results <file>    Playwright JSON report (default: test-results/results.json)",
     "  --baseline <file>   skip baseline (default: scripts/e2e-report.baseline.json)",
     "  --update-baseline   accept the skips in this run for its project(s)",
+    "  --full-suite        the report covers every spec, so a pinned entry whose",
+    "                      file is gone is stale (CI passes this; a targeted run",
+    "                      must not, or it would drop the specs it never ran)",
     "  --comment           print a markdown PR comment body to stdout",
   ].join("\n");
 }
@@ -564,7 +572,7 @@ function main() {
     return;
   }
 
-  const analysis = compare(report, previous);
+  const analysis = compare(report, previous, { fullSuite: args.fullSuite });
   if (args.comment) {
     process.stdout.write(renderComment(analysis));
     return;

@@ -3,6 +3,7 @@ import { spawnSync } from "node:child_process";
 import { createRequire } from "node:module";
 import {
   mkdirSync,
+  existsSync,
   mkdtempSync,
   readFileSync,
   rmSync,
@@ -597,4 +598,83 @@ describe("failOnFlakyTests", () => {
       rmSync(dir, { recursive: true, force: true });
     }
   }, 120_000);
+});
+
+describe("compare — stale entries in a full-suite run", () => {
+  const pinned = {
+    file: "e2e/deleted.spec.ts",
+    line: 12,
+    title: "a spec that was removed",
+    path: [] as string[],
+    reason: "browser is firefox",
+  };
+
+  it("keeps an unreached spec's entries in a targeted run", () => {
+    // One spec ran; the rest of the suite was not part of the report at all.
+    const report = makeReport([
+      {
+        project: "chromium",
+        file: "e2e/other.spec.ts",
+        line: 1,
+        title: "runs",
+        status: "expected",
+      },
+    ]);
+
+    expect(compare(report, { chromium: [pinned] }).stale).toEqual([]);
+  });
+
+  it("flags an entry whose spec is gone when the whole suite ran", () => {
+    const report = makeReport([
+      {
+        project: "chromium",
+        file: "e2e/other.spec.ts",
+        line: 1,
+        title: "runs",
+        status: "expected",
+      },
+    ]);
+
+    const analysis = compare(
+      report,
+      { chromium: [pinned] },
+      { fullSuite: true },
+    );
+    expect(analysis.stale.map((entry: any) => entry.file)).toEqual([
+      "e2e/deleted.spec.ts",
+    ]);
+  });
+
+  it("still holds the check back on a run that stopped early", () => {
+    const report = makeReport(
+      [
+        {
+          project: "chromium",
+          file: "e2e/other.spec.ts",
+          line: 1,
+          title: "fails",
+          status: "unexpected",
+        },
+      ],
+      1,
+    );
+
+    expect(
+      compare(report, { chromium: [pinned] }, { fullSuite: true }).stale,
+    ).toEqual([]);
+  });
+});
+
+describe("baseline", () => {
+  it("pins no entry for a spec file that no longer exists", () => {
+    const missing = Object.entries(BASELINE)
+      .filter(([project]) => !project.startsWith("$"))
+      .flatMap(([, entries]) =>
+        (entries as { file: string }[])
+          .map((entry) => entry.file)
+          .filter((file) => !existsSync(join(WEB_ROOT, file))),
+      );
+
+    expect(missing).toEqual([]);
+  });
 });
