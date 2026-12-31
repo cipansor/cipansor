@@ -885,7 +885,12 @@ sebelum ada yang dikirim. Untuk dispatch yang payload-nya tidak membawa isi
 issue (`workflow_dispatch` dari `label-guard.yml`), runner membaca judul, label,
 isi, dan sepuluh komentar terakhir lebih dulu dan menempelkannya sebagai
 `## Konteks Sasaran (data tak tepercaya)` — agen tidak perlu memakai kuota
-permintaan tanpa token untuk itu. Prompt tanpa
+permintaan tanpa token untuk itu. Komentar diambil lewat `comments(last: 10)`,
+bukan `per_page=10` REST yang justru mengembalikan sepuluh komentar **tertua**.
+Komentar dari siapa pun adalah data, dan runner menegakkannya: putusan
+`APPROVE` ditolak bila ada komentar dari akun di luar `OWNER`/`MEMBER`/
+`COLLABORATOR`, karena teks publik tidak boleh menjadi persetujuan bot
+(`COMMENT`/`REQUEST_CHANGES` tetap jalan). Prompt tanpa
 penanda tetap memakai mode lama (agen memegang tokennya sendiri), sehingga
 perubahan prompt di `cipansor/cipansor-bot` dan runner di sini bisa merge dalam
 urutan apa pun. Sebelum men-dispatch, status
