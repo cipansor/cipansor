@@ -668,7 +668,11 @@ test.describe("Muhadatsah - Koreksi dan nilai nol", () => {
       .locator('[data-slot="card"]')
       .filter({ hasText: "Ringkasan Nilai" });
     await expect(summary.getByText("75", { exact: true })).toBeVisible();
-    await expect(summary.getByText("B", { exact: true })).toBeVisible();
+    // The grade appears twice in the card — the session's badge and the legend
+    // row — so the assertion names the badge.
+    await expect(
+      summary.locator('[data-slot="badge"]').filter({ hasText: "B" }),
+    ).toBeVisible();
 
     const saved = page.waitForResponse(
       (response) =>
@@ -703,8 +707,9 @@ test.describe("Muhadatsah - Koreksi dan nilai nol", () => {
     await loginAs(page, "superAdmin");
     await gotoAuthedPage(page, `/muhadatsah/${id}`, DETAIL_HEADING);
 
+    // CardTitle is a div, not a heading element, so the card is found by text.
     await expect(
-      page.getByRole("heading", { name: "Hasil Evaluasi" }),
+      page.getByText("Hasil Evaluasi", { exact: true }),
     ).toBeVisible();
     await expect(page.getByText("0 - E").first()).toBeVisible();
     await expect(page.getByText("Belum bisa menyusun kalimat")).toBeVisible();
