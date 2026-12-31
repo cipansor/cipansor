@@ -126,6 +126,20 @@ class BotReviewTest(unittest.TestCase):
             gate.has_bot_review(api_from(routes(reviews=reviews)), REPO, 7, SHA)
         )
 
+    def test_marker_wins_over_a_moved_commit_id(self):
+        # The agent read A, the head moved to B, GitHub attached the review to B.
+        # The marker names A, so only A is reviewed: B must be reviewed on its own.
+        reviews = [
+            {
+                "user": {"login": gate.BOT_LOGIN},
+                "commit_id": OTHER,
+                "body": gate.MARKER.format(pr=7, sha=SHA),
+            }
+        ]
+        api = api_from(routes(reviews=reviews))
+        self.assertTrue(gate.has_bot_review(api, REPO, 7, SHA))
+        self.assertFalse(gate.has_bot_review(api_from(routes(reviews=reviews)), REPO, 7, OTHER))
+
     def test_marker_for_another_commit_does_not_count(self):
         other = [
             {

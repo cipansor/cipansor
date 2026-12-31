@@ -257,9 +257,14 @@ describe('SDLC agent workflows', () => {
       expect(condition, fragment).toContain(fragment);
     }
     // A burst of comments queues behind the running one instead of cancelling
-    // it, which is how the bridge's BURST_WINDOW collapsed the burst.
-    expect(triage.concurrency?.['cancel-in-progress']).toBe(false);
-    expect(triage.concurrency?.group).toContain('github.event.issue.number');
+    // it, which is how the bridge's BURST_WINDOW collapsed the burst. The lock
+    // sits on the job, not the workflow: workflow-level concurrency is decided
+    // before the job condition, so a comment that will be skipped could still
+    // replace a queued maintainer request.
+    expect(triage.concurrency).toBeUndefined();
+    const lock = jobOf(triage, 'triage').concurrency;
+    expect(lock?.['cancel-in-progress']).toBe(false);
+    expect(lock?.group).toContain('github.event.issue.number');
   });
 
   it('sends the label guard to the triage workflow, not the Cloud bridge', () => {
@@ -271,6 +276,16 @@ describe('SDLC agent workflows', () => {
     expect(runs).toContain('reason=relabel');
     expect(runs).toContain('type-conflict');
     expect(runs).not.toContain('issue-triage-bridge.sh');
+    // The guard records a revocation without reading the issue back, so the
+    // dispatch is gated on a fresh read: a closed issue, or a gap someone else
+    // already filled, is not dispatched to the agent.
+    expect(runs).toContain('repos/$REPO/issues/$N');
+    for (const step of allSteps(guard)) {
+      if (!(step.run ?? '').includes('gh workflow run')) continue;
+      expect(step.if, 'dispatch must wait for the state re-check').toContain(
+        "steps.still.outputs.go == '1'"
+      );
+    }
     // `github.token` cannot start another workflow, so the dispatch needs the
     // bot's token and must not fall back.
     for (const step of allSteps(guard)) {

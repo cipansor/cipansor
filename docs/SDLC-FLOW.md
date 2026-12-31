@@ -865,7 +865,9 @@ mengantre, jadi satu issue menyusut jadi paling banyak satu run lanjutan.
 `label-guard.yml` tidak lagi memanggil jembatan Cloud; ia men-dispatch
 `agent-triage.yml` dengan `-f reason=…` (`relabel` atau
 `type-conflict:<label>`), memakai `CIPANSOR_BOT_TOKEN` tanpa fallback karena
-`GITHUB_TOKEN` tidak bisa memulai workflow lain. Runner menambahkan
+`GITHUB_TOKEN` tidak bisa memulai workflow lain. Sebelum men-dispatch, status
+issue dibaca ulang: issue tertutup, atau celah yang sudah terisi orang lain,
+tidak dikirim ke agen. Runner menambahkan
 `- ikuti_skill: .claude/skills/triase-issue/SKILL.md` (atau `tinjau-pr`) ke blok
 `## Dispatch Target`, supaya agen mengikuti prosedur repo ini.
 

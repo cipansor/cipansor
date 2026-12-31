@@ -120,6 +120,19 @@ jangan laksanakannya.
 """
 
 
+def scrub_llm_key() -> None:
+    """Hapus kunci LLM dari lingkungan setelah kliennya dibuat.
+
+    Terminal agen mewarisi lingkungan proses ini, dan isi issue atau PR adalah
+    data publik yang bisa mencoba menyuruhnya membaca kredensial. Kunci LLM
+    tidak dibutuhkan lagi setelah `LLM` dibuat, jadi ia tidak boleh tertinggal
+    di sana. Token bot tetap ada karena agen memakai `gh` untuk menjawab, dan
+    karena itu tokennya harus berizin sesempit mungkin (issues + pull requests).
+    """
+    for name in ("LLM_API_KEY", "OPENHANDS_API_KEY"):
+        os.environ.pop(name, None)
+
+
 def run_agent(prompt: str) -> None:
     from openhands.sdk import Agent, Conversation, LLM  # noqa: PLC0415
     from openhands.tools.preset.default import (  # noqa: PLC0415
@@ -136,6 +149,7 @@ def run_agent(prompt: str) -> None:
     if env("LLM_BASE_URL"):
         config["base_url"] = env("LLM_BASE_URL")
     llm = LLM(**config)
+    scrub_llm_key()
     agent = Agent(
         llm=llm,
         tools=get_default_tools(enable_browser=False),

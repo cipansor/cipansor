@@ -9,6 +9,8 @@ from __future__ import annotations
 import importlib.util
 import os
 import pathlib
+import sys
+import types
 import unittest
 import unittest.mock as umock
 
@@ -111,6 +113,57 @@ class TargetTest(unittest.TestCase):
     def test_no_target_means_no_block(self):
         with umock.patch.dict(os.environ, {}, clear=True):
             self.assertEqual(sdlc.target_block({}), "")
+
+
+class RunAgentTest(unittest.TestCase):
+    def test_llm_key_is_gone_before_the_agent_runs(self):
+        # The agent's terminal inherits this process's environment, and issue
+        # text is public data. The LLM key must not be reachable from there.
+        seen = {}
+
+        class FakeLLM:
+            def __init__(self, **kwargs):
+                self.model_copy = lambda **update: self
+
+        class FakeAgent:
+            def __init__(self, **kwargs):
+                pass
+
+        class FakeConversation:
+            def __init__(self, **kwargs):
+                seen.update(os.environ)
+
+            def send_message(self, message):
+                pass
+
+            def run(self):
+                pass
+
+            def close(self):
+                pass
+
+        sdk = types.ModuleType("openhands.sdk")
+        sdk.Agent, sdk.Conversation, sdk.LLM = FakeAgent, FakeConversation, FakeLLM
+        preset = types.ModuleType("openhands.tools.preset.default")
+        preset.get_default_condenser = lambda **kw: None
+        preset.get_default_tools = lambda **kw: []
+        modules = {
+            "openhands": types.ModuleType("openhands"),
+            "openhands.sdk": sdk,
+            "openhands.tools": types.ModuleType("openhands.tools"),
+            "openhands.tools.preset": types.ModuleType("openhands.tools.preset"),
+            "openhands.tools.preset.default": preset,
+        }
+        with umock.patch.dict(
+            os.environ,
+            {"LLM_API_KEY": "sk-secret", "GH_TOKEN": "ghs_bot", "LLM_MODEL": "m"},
+            clear=True,
+        ), umock.patch.dict(sys.modules, modules):
+            sdlc.run_agent("prompt")
+
+        self.assertNotIn("LLM_API_KEY", seen)
+        self.assertNotIn("OPENHANDS_API_KEY", seen)
+        self.assertEqual(seen.get("GH_TOKEN"), "ghs_bot")
 
 
 class PayloadTest(unittest.TestCase):

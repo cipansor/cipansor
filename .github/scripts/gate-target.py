@@ -16,11 +16,15 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import sys
 import urllib.request
 
 BOT_LOGIN = "cipansor-bot"
 MARKER = "sdlc:gerbang:{pr}:{sha}"
+# Setiap penanda gerbang di badan review, untuk membedakan "review berpenanda
+# untuk SHA lain" dari "review lama tanpa penanda".
+MARKER_RE = re.compile(r"sdlc:gerbang:\d+:([0-9a-f]{7,40})")
 # Hanya pemeriksaan wajib yang dinilai, sama dengan REQUIRED_CHECKS di
 # `.github/scripts/pr-lifecycle.sh`. Pemeriksaan tambahan (mis. `Issue claim`,
 # yang gagal pada PR dari fork) tidak boleh menahan tinjauan.
@@ -70,18 +74,27 @@ def _reviews(api, repo: str, number) -> list[dict]:
 def has_bot_review(api, repo: str, number, sha: str) -> bool:
     """True bila akun bot sendiri sudah meninjau commit itu.
 
-    Dua cara mengenalinya, sama seperti `pr-lifecycle.sh`: `commit_id` review
-    yang sama dengan kepala PR (review tanpa penanda pun dihitung), atau teks
-    penanda di badan review — penanda menjaga kasus review yang dikirim untuk
-    commit lain, dan `commit_id` menjaga review yang ditulis sebelum penanda
-    ada.
+    Penanda yang sah lebih dulu: penanda menyebut SHA yang benar-benar dibaca
+    agen, sedangkan `commit_id` adalah kepala PR saat review dikirim. Kalau
+    kepala bergerak setelah agen membaca A dan sebelum review terkirim, GitHub
+    mencatat `commit_id=B` pada review berpenanda A — mempercayai `commit_id`
+    di situ akan melewati B tanpa pernah ditinjau. Karena itu review berpenanda
+    hanya dihitung untuk SHA yang disebut penandanya, dan `commit_id` hanya
+    dipakai untuk review bot yang tidak membawa penanda gerbang sama sekali
+    (review lama, sebelum penanda ada).
     """
-    marker = MARKER.format(pr=number, sha=sha)
-    return any(
-        (review.get("user") or {}).get("login") == BOT_LOGIN
-        and (review.get("commit_id") == sha or marker in (review.get("body") or ""))
-        for review in _reviews(api, repo, number)
-    )
+    for review in _reviews(api, repo, number):
+        if (review.get("user") or {}).get("login") != BOT_LOGIN:
+            continue
+        body = review.get("body") or ""
+        markers = MARKER_RE.findall(body)
+        if markers:
+            if sha in markers:
+                return True
+            continue
+        if review.get("commit_id") == sha:
+            return True
+    return False
 
 
 def _latest_required(api, repo: str, sha: str) -> dict[str, dict]:

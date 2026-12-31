@@ -78,8 +78,49 @@ jobs:
       # `CIPANSOR_BOT_TOKEN` with no `github.token` fallback: a workflow run
       # started with the automatic token does not trigger another workflow, so
       # the dispatch would silently do nothing.
+      #
+      # The guard records a revocation without reading the issue back, so the
+      # dispatch is re-checked here against the issue's *current* state: the
+      # Cloud bridge this replaces refused a closed issue and refused a relabel
+      # whose gap had already been filled (`issue-triage-bridge.sh`, the
+      # `--relabel` and `--type-conflict` paths).
+      - name: Confirm the issue still needs triage
+        id: still
+        if: github.event_name == 'issues' && (steps.guard.outputs.revoked == '1' || steps.guard.outputs.type_conflict == '1')
+        env:
+          GH_TOKEN: ${{ secrets.CIPANSOR_BOT_TOKEN }}
+          REPO: ${{ github.repository }}
+          REVOKED: ${{ steps.guard.outputs.revoked }}
+          CONFLICT: ${{ steps.guard.outputs.type_conflict }}
+        run: |
+          N=$(jq -r '.issue.number // empty' "$GITHUB_EVENT_PATH")
+          if [ -z "$N" ]; then
+            echo "go=0" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          if ! snap=$(gh api "repos/$REPO/issues/$N" --jq '[.state, ([.labels[].name] | join(","))] | @tsv'); then
+            echo "::warning::could not read #$N; not dispatching triage."
+            echo "go=0" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          state=${snap%%$'\t'*}
+          labels=${snap#*$'\t'}
+          types=$(printf '%s' "$labels" | tr ',' '\n' | grep -cE '^(bug|enhancement|documentation|refactor|chore|security)$' || true)
+          prio=$(printf '%s' "$labels" | tr ',' '\n' | grep -c '^priority:' || true)
+          go=0
+          if [ "$state" != open ]; then
+            echo "#$N is '$state'; nothing to dispatch."
+          elif [ "$REVOKED" = 1 ] && { [ "$types" -eq 0 ] || [ "$prio" -eq 0 ]; }; then
+            go=1
+          elif [ "$CONFLICT" = 1 ] && [ "$types" -gt 1 ]; then
+            go=1
+          else
+            echo "#$N no longer needs a relabel or a type reconciliation."
+          fi
+          echo "go=$go" >> "$GITHUB_OUTPUT"
+
       - name: Dispatch triage to relabel an issue left without a type or priority
-        if: github.event_name == 'issues' && steps.guard.outputs.revoked == '1'
+        if: github.event_name == 'issues' && steps.guard.outputs.revoked == '1' && steps.still.outputs.go == '1'
         env:
           GH_TOKEN: ${{ secrets.CIPANSOR_BOT_TOKEN }}
           REPO: ${{ github.repository }}
@@ -92,7 +133,7 @@ jobs:
       # types break `issue-label-sync`) and signals `type_conflict=1`; the triage
       # owner — the taxonomy's owner — reconciles it and revokes the wrong type.
       - name: Dispatch triage to reconcile a type conflict
-        if: github.event_name == 'issues' && steps.guard.outputs.type_conflict == '1'
+        if: github.event_name == 'issues' && steps.guard.outputs.type_conflict == '1' && steps.still.outputs.go == '1'
         env:
           GH_TOKEN: ${{ secrets.CIPANSOR_BOT_TOKEN }}
           REPO: ${{ github.repository }}
