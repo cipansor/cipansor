@@ -243,10 +243,9 @@ describe("e2e-report skip ratchet", () => {
       })),
     });
 
-    expect(partial.chromium.map((entry) => entry.file)).toEqual([
-      "e2e/cbt.spec.ts",
-      "e2e/example.spec.ts",
-    ]);
+    expect(
+      partial.chromium.map((entry: { file: string }) => entry.file),
+    ).toEqual(["e2e/cbt.spec.ts", "e2e/example.spec.ts"]);
 
     // And the run that covered only the example spec cannot call the CBT
     // entry stale.
