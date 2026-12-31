@@ -3577,6 +3577,31 @@ describe('deploy-sdlc-agents.py', () => {
     ).toBe(true);
   });
 
+  it('keeps the criteria list a proposal until the body block, where it becomes final', () => {
+    // The same summary text serves two states: a comment before `ready` and
+    // the body block at `ready`. Saying "MENGGANTIKAN daftar formulir" in both
+    // announced a proposal as binding, while SDLC 18 only reads the body
+    // block (#1162, review finding). Each state now has its own heading.
+    expect(
+      hasPy,
+      'python3 tidak ditemukan — uji kontrak prompt ini butuh python3; pasang python3 di runner, jangan melewatinya'
+    ).toBe(true);
+    const out = newPrompt(
+      'SDLC 15',
+      `Header\n\n${FOOTER}\n\nPERILAKU SASARAN (level agentic)\nOLD`
+    );
+    expect(out).toContain('Kriteria penerimaan — usulan');
+    expect(out).toContain('Kriteria penerimaan — final (hasil triase)');
+    expect(out).toContain('belum menggantikan daftar formulir');
+    // The proposal is named before the final list may claim to replace it.
+    expect(out.indexOf('Kriteria penerimaan — usulan')).toBeGreaterThan(-1);
+    expect(out.indexOf('Kriteria penerimaan — usulan')).toBeLessThan(
+      out.indexOf('MENGGANTIKAN daftar formulir issue')
+    );
+    // Only the body list is checked downstream.
+    expect(out).toMatch(/Hanya daftar final di body yang diperiksa/);
+  });
+
   it('tells the writer and the gate to read only the final criteria list when one exists', () => {
     // The triage summary lands BELOW the description, so the issue body keeps
     // both lists: the form's (superseded) and the final one. Without a source

@@ -431,7 +431,7 @@ Isi ringkasan (baik di komentar saat belum final, maupun di body saat final) mem
 - Bukti prioritas (siapa/berapa terdampak, dampak, tenggat, workaround)
 - Bukti reproduksi (perintah + keluaran) bila issue melaporkan cacat
 - Area/modul (path nyata)
-- Kriteria penerimaan — final (hasil triase): daftar kotak centang `- [ ]` / `- [x]`, satu baris per kriteria, yang MENGGANTIKAN daftar formulir issue (bukan salinannya), dengan koreksi triase ditandai pada butirnya. Inilah daftar yang diperiksa `Gerbang tinjau PR` (SDLC 18) terhadap diff PR; tanpa daftar final, tinjauan berpijak pada formulir yang tidak pernah difinalkan.
+- Kriteria penerimaan: daftar kotak centang `- [ ]` / `- [x]`, satu baris per kriteria, dengan koreksi triase ditandai pada butirnya. Di komentar sebelum `ready`, beri judul `Kriteria penerimaan — usulan`; daftar itu belum menggantikan daftar formulir. Hanya di blok `<!-- sdlc:triase -->` pada body saat `ready`, beri judul `Kriteria penerimaan — final (hasil triase)` dan nyatakan bahwa daftar ini MENGGANTIKAN daftar formulir issue. Hanya daftar final di body yang diperiksa `Gerbang tinjau PR` (SDLC 18) terhadap diff PR bila tersedia.
 - Pertanyaan terbuka (kosong bila `ready`)
 - Duplikat (bila ada)
 Bila issue sudah siap: cabut `question` yang bertentangan, pasang `ready`, lalu tulis ringkasan final itu ke DESKRIPSI UTAMA issue (bagian `<!-- sdlc:triase -->`, perbarui di tempat) — tanpa komentar baru. Bila belum siap atau terhalang ketergantungan (`blocked`): tulis ringkasannya sebagai KOMENTAR BARU dan JANGAN menyentuh body.
