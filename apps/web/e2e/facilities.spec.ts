@@ -40,7 +40,8 @@ interface BuildingRow {
 interface RoomRow {
   id: string;
   code: string;
-  area: number | null;
+  /** Prisma serialises the Decimal column as a string. */
+  area: number | string | null;
 }
 
 test.describe("Fasilitas — tambah tanah, gedung, dan ruang", () => {
@@ -192,7 +193,7 @@ test.describe("Fasilitas — tambah tanah, gedung, dan ruang", () => {
     const room = rooms.data.find((r) => r.code === ROOM_CODE)!;
     roomId = room.id;
     // The dialog asked only for dimensions; the stored area is their product.
-    expect(room.area).toBe(48);
+    expect(Number(room.area)).toBe(48);
     expect(roomTypeId).toBeTruthy();
   });
 });
