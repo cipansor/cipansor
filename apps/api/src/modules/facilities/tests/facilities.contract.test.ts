@@ -21,7 +21,7 @@ import request from 'supertest';
 const prismaMock = vi.hoisted(() => ({
   land: { create: vi.fn(), findUnique: vi.fn(), delete: vi.fn() },
   building: { create: vi.fn(), delete: vi.fn() },
-  facilityRoom: { create: vi.fn(), delete: vi.fn() },
+  facilityRoom: { create: vi.fn(), update: vi.fn(), delete: vi.fn() },
   asset: { count: vi.fn() },
   complaint: { count: vi.fn() },
   $queryRaw: vi.fn(),
@@ -107,6 +107,7 @@ beforeEach(() => {
   prismaMock.land.create.mockResolvedValue({ id: LAND_ID, ...LAND_PAYLOAD });
   prismaMock.building.create.mockResolvedValue({ id: BUILDING_ID, ...BUILDING_PAYLOAD });
   prismaMock.facilityRoom.create.mockResolvedValue({ id: ROOM_ID, ...ROOM_PAYLOAD });
+  prismaMock.facilityRoom.update.mockResolvedValue({ id: ROOM_ID, ...ROOM_PAYLOAD });
   prismaMock.land.delete.mockResolvedValue({ id: LAND_ID });
   prismaMock.facilityRoom.delete.mockResolvedValue({ id: ROOM_ID });
   prismaMock.$queryRaw.mockResolvedValue([{ id: ROOM_ID }]);
@@ -196,6 +197,29 @@ describe('POST /facilities — the dialog payloads are accepted', () => {
     expect(data.length).toBeUndefined();
     expect(data.width).toBeUndefined();
     expect(data.area).toBeNull();
+  });
+
+  /**
+   * Clearing a dimension sends `null`; Prisma treats `undefined` as "leave the
+   * column alone", so passing the sanitised value through kept the old size
+   * while the API answered 200.
+   */
+  it('clears the dimension the caller sends as null, and keeps the untouched one', async () => {
+    await auth(request(app).put(`/facilities/rooms/${ROOM_ID}`)).send({ length: null });
+
+    const data = prismaMock.facilityRoom.update.mock.calls[0][0].data as Record<string, unknown>;
+    expect(data.length).toBeNull();
+    expect(data.width).toBeUndefined();
+    expect(data.area).toBeNull();
+  });
+
+  it('leaves both dimensions alone when the request omits them', async () => {
+    await auth(request(app).put(`/facilities/rooms/${ROOM_ID}`)).send({ name: 'Ruang Uji' });
+
+    const data = prismaMock.facilityRoom.update.mock.calls[0][0].data as Record<string, unknown>;
+    expect(data.length).toBeUndefined();
+    expect(data.width).toBeUndefined();
+    expect(data.area).toBeUndefined();
   });
 
   it('still rejects a payload that drops the required code (400)', async () => {

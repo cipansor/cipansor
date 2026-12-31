@@ -103,6 +103,7 @@ export default function FacilitiesPage() {
     notes: "",
   });
 
+  const [landSearch, setLandSearch] = useState("");
   const [buildingForm, setBuildingForm] = useState({
     name: "",
     code: "",
@@ -151,6 +152,7 @@ export default function FacilitiesPage() {
    */
   const { data: dialogLands } = useLands({
     unitId: buildingForm.unitId || undefined,
+    search: landSearch.trim() || undefined,
   });
   const buildingLandOptions = buildingForm.unitId
     ? (dialogLands ?? [])
@@ -915,14 +917,15 @@ export default function FacilitiesPage() {
                         <Label>Unit *</Label>
                         <Select
                           value={buildingForm.unitId}
-                          onValueChange={(val) =>
+                          onValueChange={(val) => {
                             // Tanah unit lain tidak berlaku untuk gedung ini.
+                            setLandSearch("");
                             setBuildingForm({
                               ...buildingForm,
                               unitId: val,
                               landId: "",
-                            })
-                          }
+                            });
+                          }}
                         >
                           <SelectTrigger>
                             <SelectValue placeholder="Pilih unit" />
@@ -935,6 +938,14 @@ export default function FacilitiesPage() {
                             ))}
                           </SelectContent>
                         </Select>
+                      </div>
+                      <div className="grid gap-2">
+                        <Label>Cari tanah</Label>
+                        <Input
+                          placeholder="Kode atau alamat tanah"
+                          value={landSearch}
+                          onChange={(e) => setLandSearch(e.target.value)}
+                        />
                       </div>
                       <div className="grid gap-2">
                         <Label>Tanah *</Label>
@@ -959,8 +970,9 @@ export default function FacilitiesPage() {
                         {buildingForm.unitId &&
                           buildingLandOptions.length === 0 && (
                             <p className="text-xs text-muted-foreground">
-                              Unit ini belum memiliki bidang tanah. Tambahkan
-                              tanah terlebih dahulu pada tab Tanah.
+                              {landSearch.trim()
+                                ? "Tidak ada tanah yang cocok dengan pencarian."
+                                : "Unit ini belum memiliki bidang tanah. Tambahkan tanah terlebih dahulu pada tab Tanah."}
                             </p>
                           )}
                       </div>

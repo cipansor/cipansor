@@ -456,6 +456,10 @@ export async function createRoom(data: CreateRoomInput) {
 
 export async function updateRoom(id: string, data: UpdateRoomInput) {
   const { length, width, area } = roomDimensions(data);
+  // `roomDimensions` reports a non-number as `undefined`, which Prisma reads as
+  // "leave the column alone". A caller that clears a dimension sends `null`, so
+  // it must stay `null` here or the API answers 200 and keeps the old size.
+  const clearedDimension = data.length === null || data.width === null;
 
   return prisma.facilityRoom.update({
     where: { id },
@@ -465,9 +469,9 @@ export async function updateRoom(id: string, data: UpdateRoomInput) {
       code: data.code,
       name: data.name,
       floor: data.floor,
-      length,
-      width,
-      area: areaFromDimensions(length, width, area),
+      length: data.length === null ? null : length,
+      width: data.width === null ? null : width,
+      area: data.area === null || clearedDimension ? null : areaFromDimensions(length, width, area),
       capacity: data.capacity,
       condition: data.condition,
       facilities: data.facilities === null ? Prisma.JsonNull : data.facilities,
