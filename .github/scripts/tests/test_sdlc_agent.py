@@ -10,7 +10,7 @@ import importlib.util
 import os
 import pathlib
 import unittest
-from unittest import mock
+import unittest.mock as umock
 
 SCRIPT = pathlib.Path(__file__).resolve().parents[1] / "sdlc-agent.py"
 
@@ -28,20 +28,20 @@ sdlc = load_module()
 
 class EnvTest(unittest.TestCase):
     def test_unset_uses_default(self):
-        with mock.patch.dict(os.environ, {}, clear=True):
+        with umock.patch.dict(os.environ, {}, clear=True):
             self.assertEqual(sdlc.env("MISSING", "bawaan"), "bawaan")
 
     def test_empty_uses_default(self):
         # A repository variable that is not set reaches the step as "".
-        with mock.patch.dict(os.environ, {"LLM_MODEL": ""}, clear=True):
+        with umock.patch.dict(os.environ, {"LLM_MODEL": ""}, clear=True):
             self.assertEqual(sdlc.env("LLM_MODEL", "anthropic/model"), "anthropic/model")
 
     def test_value_wins_over_default(self):
-        with mock.patch.dict(os.environ, {"LLM_MODEL": "openai/gpt-5"}, clear=True):
+        with umock.patch.dict(os.environ, {"LLM_MODEL": "openai/gpt-5"}, clear=True):
             self.assertEqual(sdlc.env("LLM_MODEL", "anthropic/model"), "openai/gpt-5")
 
     def test_required_empty_exits(self):
-        with mock.patch.dict(os.environ, {"LLM_API_KEY": ""}, clear=True):
+        with umock.patch.dict(os.environ, {"LLM_API_KEY": ""}, clear=True):
             with self.assertRaises(SystemExit):
                 sdlc.env("LLM_API_KEY", required=True)
 
@@ -55,7 +55,7 @@ class TargetTest(unittest.TestCase):
         self.assertEqual(sdlc.target_of(payload), ("cipansor/cipansor", 12, None))
 
     def test_manual_dispatch_falls_back_to_env(self):
-        with mock.patch.dict(os.environ, {"SDLC_TARGET_NUMBER": "77"}, clear=True):
+        with umock.patch.dict(os.environ, {"SDLC_TARGET_NUMBER": "77"}, clear=True):
             self.assertEqual(sdlc.target_of({}), ("", "77", None))
 
     def test_block_carries_head_and_pr_ref(self):
@@ -65,7 +65,7 @@ class TargetTest(unittest.TestCase):
             "action": "review_requested",
             "sender": {"login": "analisaperlengkapan"},
         }
-        with mock.patch.dict(os.environ, {"SDLC_PR_REF": "FETCH_HEAD"}, clear=True):
+        with umock.patch.dict(os.environ, {"SDLC_PR_REF": "FETCH_HEAD"}, clear=True):
             block = sdlc.target_block(payload)
         self.assertIn("- nomor: 5", block)
         self.assertIn("- head_sha: abc123", block)
@@ -73,7 +73,7 @@ class TargetTest(unittest.TestCase):
         self.assertIn("analisaperlengkapan", block)
 
     def test_no_target_means_no_block(self):
-        with mock.patch.dict(os.environ, {}, clear=True):
+        with umock.patch.dict(os.environ, {}, clear=True):
             self.assertEqual(sdlc.target_block({}), "")
 
 
