@@ -107,6 +107,23 @@ class MarkerTest(unittest.TestCase):
         self.assertIn("sudah meninjau", result["reason"])
 
 
+class BotReviewTest(unittest.TestCase):
+    def test_marker_only_counts_the_bot(self):
+        forged = [{"user": {"login": "someone"}, "body": gate.MARKER.format(pr=7, sha=SHA)}]
+        own = [{"user": {"login": gate.BOT_LOGIN}, "body": gate.MARKER.format(pr=7, sha=SHA)}]
+        self.assertFalse(gate.has_bot_review(api_from(routes(reviews=forged)), REPO, 7, SHA))
+        self.assertTrue(gate.has_bot_review(api_from(routes(reviews=own)), REPO, 7, SHA))
+
+    def test_marker_for_another_commit_does_not_count(self):
+        other = [
+            {
+                "user": {"login": gate.BOT_LOGIN},
+                "body": gate.MARKER.format(pr=7, sha=OTHER),
+            }
+        ]
+        self.assertFalse(gate.has_bot_review(api_from(routes(reviews=other)), REPO, 7, SHA))
+
+
 class ReadinessTest(unittest.TestCase):
     def test_green_head_is_ready(self):
         result = gate.decide("workflow_run", payload_pull(action="completed"), "", api_from(routes()))

@@ -853,7 +853,10 @@ yang sama dengan `REQUIRED_CHECKS` di `pr-lifecycle.sh`; pemeriksaan tambahan
 seperti `Issue claim` tidak menahan), dan bot belum meninjau commit itu.
 Pekerjaannya dipisah dua: `target` memutuskan, lalu `gate` memakai nomor PR hasil
 keputusan sebagai kunci konkurensi — grup tingkat workflow kosong untuk run PR
-fork, sehingga dua fork akan saling membatalkan tinjauan. Penanda `<!-- sdlc:gerbang:<pr>:<sha> -->` hanya
+fork, sehingga dua fork akan saling membatalkan tinjauan. Karena `target` membaca
+daftar review sebelum `gate` memegang kunci itu, penanda diperiksa **ulang** di
+dalam `gate` tepat sebelum agen dipanggil; tanpa itu dua run bisa sama-sama
+lolos dan mengirim dua review untuk satu commit. Penanda `<!-- sdlc:gerbang:<pr>:<sha> -->` hanya
 dihitung bila penulisnya akun bot — review palsu dari akun lain tidak boleh
 membungkam gerbang. SHA yang diputuskan ikut dikirim ke agen, dan langkah
 `git fetch` memeriksa ulang bahwa ref yang diambil masih menunjuk SHA itu.

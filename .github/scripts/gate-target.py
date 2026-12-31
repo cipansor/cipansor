@@ -56,6 +56,27 @@ def _skip(reason: str) -> dict:
     return {"pr": "", "sha": "", "skip": True, "reason": reason}
 
 
+def _reviews(api, repo: str, number) -> list[dict]:
+    reviews: list[dict] = []
+    for page in range(1, 6):
+        batch = api(f"/repos/{repo}/pulls/{number}/reviews?per_page=100&page={page}")
+        chunk = batch if isinstance(batch, list) else []
+        reviews.extend(chunk)
+        if len(chunk) < 100:
+            break
+    return reviews
+
+
+def has_bot_review(api, repo: str, number, sha: str) -> bool:
+    """True bila akun bot sendiri sudah meninjau commit itu."""
+    marker = MARKER.format(pr=number, sha=sha)
+    return any(
+        (review.get("user") or {}).get("login") == BOT_LOGIN
+        and marker in (review.get("body") or "")
+        for review in _reviews(api, repo, number)
+    )
+
+
 def _latest_required(api, repo: str, sha: str) -> dict[str, dict]:
     """Nama pemeriksaan wajib -> check-run terbaru untuk commit itu."""
     runs: list[dict] = []
@@ -150,19 +171,30 @@ def decide(event: str, payload: dict, manual_pr: str, api) -> dict:
                 f"pemeriksaan wajib belum selesai pada {sha[:7]}: " + ", ".join(pending)
             )
 
-    marker = MARKER.format(pr=number, sha=sha)
-    reviews = api(f"/repos/{repo}/pulls/{number}/reviews?per_page=100")
-    if any(
-        (review.get("user") or {}).get("login") == BOT_LOGIN
-        and marker in (review.get("body") or "")
-        for review in reviews
-    ):
+    if has_bot_review(api, repo, number, sha):
         return _skip(f"bot sudah meninjau {sha[:7]} pada PR #{number}")
 
     return {"pr": number, "sha": sha, "skip": False, "reason": "siap ditinjau"}
 
 
 def main() -> int:
+    # `marker` dipanggil dari job `gate`, setelah job itu memegang kunci
+    # konkurensi per PR. Keputusan di `target` dibaca sebelum giliran diperoleh,
+    # jadi dua run bisa sama-sama lolos dan mengirim review ganda untuk commit
+    # yang sama bila penanda hanya diperiksa di sana.
+    if os.environ.get("GATE_MODE") == "marker":
+        repo = os.environ.get("GITHUB_REPOSITORY", "")
+        number = os.environ.get("PR", "")
+        sha = os.environ.get("SHA", "")
+        if not (repo and number and sha):
+            print("skip=false")
+            print("reason=sasaran tidak lengkap; biarkan gerbang memutuskan")
+            return 0
+        skip = has_bot_review(api_get, repo, number, sha)
+        print(f"skip={'true' if skip else 'false'}")
+        print(f"reason={'bot sudah meninjau commit ini' if skip else 'belum ada review bot'}")
+        return 0
+
     event = os.environ.get("GITHUB_EVENT_NAME", "")
     manual_pr = os.environ.get("MANUAL_PR", "")
     path = os.environ.get("EVENT_PATH", "")

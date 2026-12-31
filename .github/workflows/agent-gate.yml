@@ -95,8 +95,19 @@ jobs:
       - name: Uji skrip agen
         run: python3 -m unittest discover -s .github/scripts/tests -q
 
+      - name: Periksa penanda setelah memperoleh giliran
+        id: marker
+        env:
+          GATE_MODE: marker
+          PR: ${{ needs.target.outputs.pr }}
+          SHA: ${{ needs.target.outputs.sha }}
+          GITHUB_REPOSITORY: ${{ github.repository }}
+          GITHUB_BOT_TOKEN: ${{ secrets.CIPANSOR_BOT_TOKEN }}
+        run: python3 .github/scripts/gate-target.py >> "$GITHUB_OUTPUT"
+
       - name: Ambil kode PR sebagai data
         id: fetch
+        if: steps.marker.outputs.skip != 'true'
         env:
           PR: ${{ needs.target.outputs.pr }}
           SHA: ${{ needs.target.outputs.sha }}
@@ -109,13 +120,13 @@ jobs:
           fi
 
       - name: Pasang OpenHands SDK
-        if: steps.fetch.outputs.skip != 'true'
+        if: steps.marker.outputs.skip != 'true' && steps.fetch.outputs.skip != 'true'
         run: |
           python -m pip install --quiet --disable-pip-version-check \
             openhands-sdk openhands-workspace openhands-tools
 
       - name: Gerbang tinjau
-        if: steps.fetch.outputs.skip != 'true'
+        if: steps.marker.outputs.skip != 'true' && steps.fetch.outputs.skip != 'true'
         env:
           SDLC_TASK: gerbang
           SDLC_TARGET_NUMBER: ${{ needs.target.outputs.pr }}

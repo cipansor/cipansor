@@ -167,6 +167,16 @@ describe('SDLC agent workflows', () => {
     );
   });
 
+  it('re-checks the marker after the job takes the PR lock', () => {
+    // `target` reads the review list before this job holds the per-PR lock, so
+    // two runs can both pass the decision and post two reviews for one commit.
+    const steps = jobOf(gate, 'gate').steps;
+    const marker = steps.find((step) => step.env?.GATE_MODE === 'marker');
+    expect(marker, 'the gate job must re-check the bot marker').toBeDefined();
+    const agent = steps.find((step) => (step.run ?? '').includes('.github/scripts/sdlc-agent.py'));
+    expect(agent?.if).toContain('steps.marker.outputs.skip');
+  });
+
   it('keys concurrency by the PR the decision resolved', () => {
     // A workflow-level group is evaluated before `target` runs, so it is empty
     // for fork runs whose payload carries no PR number: two forks would cancel
