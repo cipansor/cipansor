@@ -224,9 +224,14 @@ export function useDormitoryRooms(dormitoryId: string) {
   return useQuery({
     queryKey: ["dormitories", dormitoryId, "rooms"],
     queryFn: async (): Promise<Room[]> => {
+      // Deleting a kamar deactivates it (`isActive: false`) and the endpoint
+      // only filters when asked, so without this the deleted kamar stayed on
+      // the page and looked undeletable.
       const response = await api.get<{
         data: (Room & { _count?: { assignments: number } })[];
-      }>("/dormitories/rooms/list", { params: { dormitoryId, limit: 100 } });
+      }>("/dormitories/rooms/list", {
+        params: { dormitoryId, isActive: true, limit: 100 },
+      });
       return response.data.data.map(({ _count, ...room }) => ({
         ...room,
         currentOccupancy: _count?.assignments ?? 0,

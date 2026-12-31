@@ -244,8 +244,13 @@ test.describe("Fasilitas — tambah tanah, gedung, dan ruang", () => {
     const lastCode = codes[codes.length - 1];
     await dialog.getByRole("combobox").nth(1).click();
     await expect(page.getByRole("option", { name: lastCode })).toHaveCount(0);
+    // Close the picker first: while a Radix popover is open the dialog behind
+    // it is `aria-hidden`, so its search box cannot be found until it closes.
+    await page.keyboard.press("Escape");
+    await expect(page.getByRole("option", { name: lastCode })).toHaveCount(0);
 
     await dialog.getByLabel("Cari tanah").fill(lastCode);
+    await dialog.getByRole("combobox").nth(1).click();
     const option = page.getByRole("option", { name: lastCode });
     await expect(option).toBeVisible({ timeout: 15000 });
     await option.click();
