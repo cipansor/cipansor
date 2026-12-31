@@ -865,7 +865,17 @@ mengantre, jadi satu issue menyusut jadi paling banyak satu run lanjutan.
 `label-guard.yml` tidak lagi memanggil jembatan Cloud; ia men-dispatch
 `agent-triage.yml` dengan `-f reason=…` (`relabel` atau
 `type-conflict:<label>`), memakai `CIPANSOR_BOT_TOKEN` tanpa fallback karena
-`GITHUB_TOKEN` tidak bisa memulai workflow lain. Sebelum men-dispatch, status
+`GITHUB_TOKEN` tidak bisa memulai workflow lain.
+
+**Agen tanpa token.** Prompt armada yang dibuka dengan `<!-- sdlc:hasil-json -->`
+membuat runner menjalankan agen **tanpa** `GH_TOKEN`/`GITHUB_BOT_TOKEN` dan
+tanpa kunci LLM: agen menulis satu berkas JSON di `SDLC_RESULT` (`reaksi`,
+`label`, `komentar`, `body`, `tutup`, `tinjauan`), runner memvalidasi lalu
+mengirimkannya dengan akun `cipansor-bot`. Review selalu dikaitkan ke
+`- sha_ditinjau:`, jadi review tidak bisa nyasar ke commit lain. Prompt tanpa
+penanda tetap memakai mode lama (agen memegang tokennya sendiri), sehingga
+perubahan prompt di `cipansor/cipansor-bot` dan runner di sini bisa merge dalam
+urutan apa pun. Sebelum men-dispatch, status
 issue dibaca ulang: issue tertutup, atau celah yang sudah terisi orang lain,
 tidak dikirim ke agen. Runner menambahkan
 `- ikuti_skill: .claude/skills/triase-issue/SKILL.md` (atau `tinjau-pr`) ke blok

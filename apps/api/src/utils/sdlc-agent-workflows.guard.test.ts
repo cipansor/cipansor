@@ -200,6 +200,21 @@ describe('SDLC agent workflows', () => {
     }
   });
 
+  it('runs the agent through the result contract', () => {
+    // The agent must not hold a token: the runner writes what it asked for.
+    // The contract lives in the prompt marker, so the switch is explicit.
+    const source = readFileSync(SCRIPT, 'utf8');
+    expect(source).toContain('RESULT_MARKER = "<!-- sdlc:hasil-json -->"');
+    expect(source).toContain('def take_secrets()');
+    expect(source).toContain('def apply_result(');
+    for (const name of ['agent-triage.yml', 'agent-gate.yml']) {
+      const step = allSteps(workflow(name)).find((s) => (s.run ?? '').includes('sdlc-agent.py'));
+      expect(step?.env?.SDLC_RESULT, `${name} must name the result file`).toContain(
+        'sdlc-hasil.json'
+      );
+    }
+  });
+
   it('keeps the prompt contract the fleet repository expects', () => {
     expect(existsSync(SCRIPT), '.github/scripts/sdlc-agent.py must exist').toBe(true);
     const script = readFileSync(SCRIPT, 'utf8');

@@ -9,14 +9,29 @@ endpoint LLM.
 Prompt diambil dari cipansor/cipansor-bot (sumber kebenaran armada) pada ref
 yang dipilih, lalu dua blok ditambahkan di sini agar kontrak prompt terpenuhi:
 `## Event Payload` dan `## Dispatch Target`.
+
+Dua mode, dipilih oleh prompt itu sendiri:
+
+- **Mode hasil** (`<!-- sdlc:hasil-json -->` ada di prompt): agen TIDAK
+  memegang token GitHub. Ia menulis satu berkas JSON berisi apa yang ingin
+  ditulis (komentar, label, body, reaksi, penutupan, review), lalu runner yang
+  mengirimkannya dengan tokennya. Terminal agen tidak bisa menulis ke GitHub,
+  dan kunci LLM sudah dicabut sebelum percakapan mulai.
+- **Mode lama** (prompt tanpa penanda): agen memakai tokennya sendiri, seperti
+  sebelum kontrak ini ada. Dipertahankan supaya PR runner ini bisa merge lebih
+  dulu daripada PR prompt di cipansor/cipansor-bot; begitu prompt di `main`
+  membawa penanda, runner otomatis pindah ke mode hasil.
 """
 
 from __future__ import annotations
 
 import json
 import os
+import re
 import sys
+import tempfile
 import urllib.error
+import urllib.parse
 import urllib.request
 
 FLEET_REPO = "cipansor/cipansor-bot"
@@ -27,6 +42,17 @@ TASK_SKILLS = {
     "triase": ".claude/skills/triase-issue/SKILL.md",
     "gerbang": ".claude/skills/tinjau-pr/SKILL.md",
 }
+# Penanda yang membuat runner memakai mode hasil. Prompt armada memuatnya
+# sendiri, jadi tidak ada tebakan: sebuah prompt yang belum diperbarui tetap
+# berjalan dengan mode lama.
+RESULT_MARKER = "<!-- sdlc:hasil-json -->"
+RESULT_KEYS = {"komentar", "label", "body", "reaksi", "tutup", "tinjauan"}
+REVIEW_EVENTS = {"APPROVE", "REQUEST_CHANGES", "COMMENT"}
+REACTIONS = {"+1", "-1", "laugh", "confused", "heart", "hooray", "rocket", "eyes"}
+LABEL_RE = re.compile(r"^[a-z0-9][a-z0-9:._-]{0,49}$")
+MAX_BODY = 60_000
+TOKEN_ENV = ("GH_TOKEN", "GITHUB_TOKEN", "GITHUB_BOT_TOKEN")
+BOT_LOGIN = "cipansor-bot"
 
 
 def env(name: str, default: str | None = None, required: bool = False) -> str:
@@ -69,7 +95,7 @@ def target_of(payload: dict) -> tuple[str, int | str | None, str | None]:
     return repo, number, head_sha
 
 
-def target_block(payload: dict) -> str:
+def target_block(payload: dict, result_path: str | None = None) -> str:
     repo, number, head_sha = target_of(payload)
     if not number:
         return ""
@@ -95,6 +121,11 @@ def target_block(payload: dict) -> str:
     skill = TASK_SKILLS.get(env("SDLC_TASK"))
     if skill:
         lines.append(f"- ikuti_skill: {skill} (baca dan ikuti sebelum bertindak)")
+    if result_path:
+        lines.append(
+            f"- hasil: {result_path} (tulis hasil JSON di sini; runner yang mengirim)"
+        )
+        lines.append("- tanpa_token: ya (kamu tidak memegang token GitHub)")
     return "\n".join(lines) + "\n\n"
 
 
@@ -133,6 +164,198 @@ def scrub_llm_key() -> None:
         os.environ.pop(name, None)
 
 
+def take_secrets() -> dict[str, str]:
+    """Ambil token keluar dari lingkungan; kembalikan untuk dipulihkan nanti.
+
+    Terminal agen mewarisi lingkungan proses ini, jadi token yang masih ada di
+    sana bisa dibaca oleh perintah yang dipengaruhi isi issue. Di mode hasil
+    token tidak dibutuhkan sampai agen selesai.
+    """
+    taken = {}
+    for name in TOKEN_ENV:
+        value = os.environ.pop(name, None)
+        if value:
+            taken[name] = value
+    return taken
+
+
+def restore_secrets(taken: dict[str, str]) -> None:
+    os.environ.update(taken)
+
+
+def github_api(token: str):
+    """Fungsi `api(method, path, body)` untuk REST GitHub, dengan token runner."""
+
+    def call(method: str, path: str, body: dict | None = None):
+        data = None if body is None else json.dumps(body).encode()
+        request = urllib.request.Request(
+            f"https://api.github.com{path}", data=data, method=method
+        )
+        request.add_header("Authorization", f"Bearer {token}")
+        request.add_header("Accept", "application/vnd.github+json")
+        request.add_header("X-GitHub-Api-Version", "2022-11-28")
+        if data is not None:
+            request.add_header("Content-Type", "application/json")
+        try:
+            with urllib.request.urlopen(request, timeout=30) as response:
+                raw = response.read().decode() or "{}"
+        except urllib.error.HTTPError as error:
+            detail = error.read().decode()[:400]
+            raise SystemExit(f"{method} {path} gagal ({error.code}): {detail}") from error
+        return json.loads(raw)
+
+    return call
+
+
+def _body(value, where: str) -> str:
+    if not isinstance(value, str) or not value.strip():
+        raise SystemExit(f"{where}: badan harus teks yang tidak kosong")
+    if len(value) > MAX_BODY:
+        raise SystemExit(f"{where}: badan lebih dari {MAX_BODY} karakter")
+    return value
+
+
+def validate_result(result: object) -> dict:
+    """Tolak hasil yang tidak sesuai kontrak, sebelum satu tulisan pun terjadi."""
+    if not isinstance(result, dict):
+        raise SystemExit("hasil: harus objek JSON")
+    extra = set(result) - RESULT_KEYS
+    if extra:
+        raise SystemExit(f"hasil: kunci tidak dikenal {sorted(extra)}")
+
+    out: dict = {}
+    komentar = result.get("komentar")
+    if komentar is not None:
+        if not isinstance(komentar, dict) or set(komentar) - {"badan", "penanda"}:
+            raise SystemExit("hasil.komentar: kunci hanya badan dan penanda")
+        badan = _body(komentar.get("badan"), "hasil.komentar.badan")
+        penanda = komentar.get("penanda") or ""
+        if not isinstance(penanda, str) or len(penanda) > 200:
+            raise SystemExit("hasil.komentar.penanda: teks pendek atau kosong")
+        out["komentar"] = {"badan": badan, "penanda": penanda}
+
+    label = result.get("label")
+    if label is not None:
+        if not isinstance(label, dict) or set(label) - {"tambah", "hapus"}:
+            raise SystemExit("hasil.label: kunci hanya tambah dan hapus")
+        for key in ("tambah", "hapus"):
+            names = label.get(key) or []
+            if not isinstance(names, list) or len(names) > 10:
+                raise SystemExit(f"hasil.label.{key}: daftar maksimal 10")
+            for name in names:
+                if not isinstance(name, str) or not LABEL_RE.match(name):
+                    raise SystemExit(f"hasil.label.{key}: label tidak sah {name!r}")
+        out["label"] = {
+            "tambah": list(label.get("tambah") or []),
+            "hapus": list(label.get("hapus") or []),
+        }
+
+    if result.get("body") is not None:
+        out["body"] = _body(result["body"], "hasil.body")
+
+    reaksi = result.get("reaksi")
+    if reaksi is not None:
+        if reaksi not in REACTIONS:
+            raise SystemExit(f"hasil.reaksi: tidak dikenal {reaksi!r}")
+        out["reaksi"] = reaksi
+
+    tutup = result.get("tutup")
+    if tutup is not None:
+        if not isinstance(tutup, bool):
+            raise SystemExit("hasil.tutup: harus true atau false")
+        out["tutup"] = tutup
+
+    tinjauan = result.get("tinjauan")
+    if tinjauan is not None:
+        if not isinstance(tinjauan, dict) or set(tinjauan) - {"putusan", "badan"}:
+            raise SystemExit("hasil.tinjauan: kunci hanya putusan dan badan")
+        if tinjauan.get("putusan") not in REVIEW_EVENTS:
+            raise SystemExit(f"hasil.tinjauan.putusan: {tinjauan.get('putusan')!r}")
+        out["tinjauan"] = {
+            "putusan": tinjauan["putusan"],
+            "badan": _body(tinjauan.get("badan"), "hasil.tinjauan.badan"),
+        }
+    return out
+
+
+def find_bot_comment(api, repo: str, number, marker: str) -> int | None:
+    """Id komentar bot yang memuat penanda, supaya hasilnya diperbarui di tempat."""
+    if not marker:
+        return None
+    for page in range(1, 6):
+        batch = api("GET", f"/repos/{repo}/issues/{number}/comments?per_page=100&page={page}")
+        chunk = batch if isinstance(batch, list) else []
+        for comment in chunk:
+            if (comment.get("user") or {}).get("login") != BOT_LOGIN:
+                continue
+            if marker in (comment.get("body") or ""):
+                return comment.get("id")
+        if len(chunk) < 100:
+            break
+    return None
+
+
+def apply_result(api, repo: str, number, sha: str | None, result: dict) -> list[str]:
+    """Kirim hasil agen ke GitHub. Satu-satunya tempat yang menulis."""
+    done: list[str] = []
+    base = f"/repos/{repo}/issues/{number}"
+
+    if result.get("reaksi"):
+        api("POST", f"{base}/reactions", {"content": result["reaksi"]})
+        done.append(f"reaksi {result['reaksi']}")
+
+    label = result.get("label") or {}
+    for name in label.get("tambah", []):
+        api("POST", f"{base}/labels", {"labels": [name]})
+        done.append(f"label +{name}")
+    for name in label.get("hapus", []):
+        api("DELETE", f"{base}/labels/{urllib.parse.quote(name)}")
+        done.append(f"label -{name}")
+
+    komentar = result.get("komentar")
+    if komentar:
+        existing = find_bot_comment(api, repo, number, komentar["penanda"])
+        if existing:
+            api("PATCH", f"/repos/{repo}/issues/comments/{existing}", {"body": komentar["badan"]})
+            done.append(f"komentar #{existing} diperbarui")
+        else:
+            api("POST", f"{base}/comments", {"body": komentar["badan"]})
+            done.append("komentar dibuat")
+
+    if result.get("body"):
+        api("PATCH", base, {"body": result["body"]})
+        done.append("body diperbarui")
+
+    if result.get("tutup"):
+        api("PATCH", base, {"state": "closed"})
+        done.append("issue ditutup")
+
+    tinjauan = result.get("tinjauan")
+    if tinjauan:
+        if not sha:
+            raise SystemExit("hasil.tinjauan: SHA yang ditinjau tidak diketahui")
+        api(
+            "POST",
+            f"/repos/{repo}/pulls/{number}/reviews",
+            {"commit_id": sha, "event": tinjauan["putusan"], "body": tinjauan["badan"]},
+        )
+        done.append(f"review {tinjauan['putusan']} pada {sha[:7]}")
+    return done
+
+
+def load_result(path: str) -> dict:
+    if not os.path.exists(path):
+        raise SystemExit(
+            f"mode hasil: agen tidak menulis {path}; tidak ada yang dikirim"
+        )
+    try:
+        with open(path, encoding="utf-8") as handle:
+            raw = json.loads(handle.read())
+    except json.JSONDecodeError as error:
+        raise SystemExit(f"mode hasil: {path} bukan JSON yang sah: {error}") from error
+    return validate_result(raw)
+
+
 def run_agent(prompt: str) -> None:
     from openhands.sdk import Agent, Conversation, LLM  # noqa: PLC0415
     from openhands.tools.preset.default import (  # noqa: PLC0415
@@ -164,15 +387,49 @@ def run_agent(prompt: str) -> None:
     conversation.close()
 
 
+def run_task(task: str, payload: dict, prompt_text: str) -> int:
+    """Jalankan agen, lalu kirim hasilnya bila prompt memakai mode hasil."""
+    tokenless = RESULT_MARKER in prompt_text
+    result_path = env("SDLC_RESULT") or os.path.join(
+        tempfile.gettempdir(), "sdlc-hasil.json"
+    )
+    prompt = (
+        prompt_text
+        + TRUST_BLOCK
+        + target_block(payload, result_path if tokenless else None)
+        + payload_block(payload)
+    )
+    print(
+        f"[agent] task={task} prompt={len(prompt)} chars mode="
+        f"{'hasil' if tokenless else 'lama'}",
+        flush=True,
+    )
+    if not tokenless:
+        run_agent(prompt)
+        return 0
+
+    secrets = take_secrets()
+    try:
+        run_agent(prompt)
+    finally:
+        restore_secrets(secrets)
+
+    result = load_result(result_path)
+    repo, number, sha = target_of(payload)
+    token = secrets.get("GITHUB_BOT_TOKEN") or secrets.get("GH_TOKEN")
+    if not token:
+        raise SystemExit("mode hasil: tidak ada token bot untuk mengirim hasil")
+    if not repo or not number:
+        raise SystemExit("mode hasil: sasaran dispatch tidak diketahui")
+    done = apply_result(github_api(token), repo, number, sha, result)
+    print(f"[agent] hasil terkirim: {', '.join(done) or 'tidak ada tulisan'}")
+    return 0
+
+
 def main() -> int:
     task = env("SDLC_TASK", required=True)
     payload = load_payload()
-    prompt = (
-        load_prompt(task) + TRUST_BLOCK + target_block(payload) + payload_block(payload)
-    )
-    print(f"[agent] task={task} prompt={len(prompt)} chars", flush=True)
-    run_agent(prompt)
-    return 0
+    return run_task(task, payload, load_prompt(task))
 
 
 if __name__ == "__main__":

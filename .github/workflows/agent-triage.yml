@@ -105,4 +105,7 @@ jobs:
           LLM_BASE_URL: ${{ vars.SDLC_LLM_BASE_URL }}
           GITHUB_BOT_TOKEN: ${{ secrets.CIPANSOR_BOT_TOKEN }}
           GH_TOKEN: ${{ secrets.CIPANSOR_BOT_TOKEN }}
+          # Berkas hasil agen. Di luar checkout, supaya hasil tidak pernah ikut
+          # ter-commit; prompt membacanya dari blok `## Dispatch Target`.
+          SDLC_RESULT: ${{ runner.temp }}/sdlc-hasil.json
         run: python3 .github/scripts/sdlc-agent.py
