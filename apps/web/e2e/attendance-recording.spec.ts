@@ -193,9 +193,12 @@ test("the wali kelas takes the register (Mengajar → Absensi → Isi Absensi Ha
   const res = await response;
   expect(res.status(), await res.text()).toBe(201);
   const result = (await res.json()).data as BulkAttendanceResult;
-  expect(result.updated).toBe(0);
-  expect(result.created).toBeGreaterThan(0);
-  await expect(page.getByText(/Kehadiran disimpan: \d+ baru/)).toBeVisible();
+  // This class's register is shared with `attendance-module`, and another
+  // worker can write the same day between the read above and this save; the
+  // pupil's own row would then be an update rather than a create. What this
+  // test is about — the pupil's mark, and who recorded it — is asserted below.
+  expect(result.created + result.updated).toBeGreaterThan(0);
+  await expect(page.getByText(/Kehadiran disimpan/)).toBeVisible();
   // Back on the register, the pupil is named (the list read a field the API
   // does not send, and showed "-" for everyone).
   await expect(page).toHaveURL(/\/attendance$/);

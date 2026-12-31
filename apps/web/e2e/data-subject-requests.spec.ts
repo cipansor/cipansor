@@ -169,15 +169,27 @@ test.describe("Hak subjek data pribadi", () => {
     await page.getByRole("tab", { name: "Ajukan permintaan" }).click();
     await expect(page.locator("#dsr-registrationNo")).toBeVisible();
 
-    await page
-      .getByLabel("Nomor pendaftaran SPMB")
-      .fill(registrant.registrationNo);
-    await page.getByLabel("Tanggal lahir pendaftar").fill(registrant.birthDate);
-    await page.getByLabel("Nama Anda").fill(`Pemohon e2e ${stamp}`);
-    await page
-      .getByLabel("Email atau nomor telepon Anda")
-      .fill("pemohon.e2e@example.com");
-    await page.getByLabel("Rincian permintaan").fill(detail);
+    // WebKit has reset these controlled inputs on hydration right after the
+    // fill (the same flake the tab switch above works around), which sent an
+    // incomplete payload and came back 400. Fill, then prove the value stuck,
+    // and fill again if it did not.
+    const fields: Array<[string, string]> = [
+      ["Nomor pendaftaran SPMB", registrant.registrationNo],
+      ["Tanggal lahir pendaftar", registrant.birthDate],
+      ["Nama Anda", `Pemohon e2e ${stamp}`],
+      ["Email atau nomor telepon Anda", "pemohon.e2e@example.com"],
+      ["Rincian permintaan", detail],
+    ];
+    await expect(async () => {
+      for (const [label, value] of fields) {
+        await page.getByLabel(label).fill(value);
+      }
+      for (const [label, value] of fields) {
+        await expect(page.getByLabel(label)).toHaveValue(value, {
+          timeout: 2_000,
+        });
+      }
+    }).toPass({ timeout: 20_000 });
     const accepted = page.waitForResponse(
       (response) =>
         response.url().endsWith("/api/data-subject-requests/public") &&
@@ -185,9 +197,10 @@ test.describe("Hak subjek data pribadi", () => {
       { timeout: 20_000 },
     );
     await page.getByRole("button", { name: "Kirim permintaan" }).click();
+    const acceptedResponse = await accepted;
     expect(
-      (await accepted).status(),
-      "permintaan publik harus diterima (202)",
+      acceptedResponse.status(),
+      `permintaan publik harus diterima (202): ${await acceptedResponse.text()}`,
     ).toBe(202);
 
     // Langkah pertama tidak mengungkap data subjek apa pun — hanya nomor

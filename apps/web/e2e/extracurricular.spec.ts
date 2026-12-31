@@ -337,7 +337,18 @@ test.describe("Extracurricular - an assigned coach renders", () => {
       if (msg.type() === "error") renderErrors.push(msg.text());
     });
 
+    // Under CI load the first list request can outlast the render assertion,
+    // which made this spec flaky — and a flake fails the run now. Wait for the
+    // response, then for the row it fills in.
+    const listLoaded = page.waitForResponse(
+      (response) =>
+        response.request().method() === "GET" &&
+        // The list query sends no params, so the URL carries no "?".
+        new URL(response.url()).pathname.endsWith("/extracurricular"),
+      { timeout: 30000 },
+    );
     await page.goto("/extracurricular");
+    await listLoaded;
     await expect(page.getByText(coachName).first()).toBeVisible({
       timeout: 15000,
     });

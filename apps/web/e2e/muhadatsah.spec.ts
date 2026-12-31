@@ -436,8 +436,17 @@ test.describe("Muhadatsah - Bahasa partner", () => {
       12,
     );
     const iso = day.toLocaleDateString("en-CA", { timeZone: "Asia/Jakarta" });
-    await page.getByRole("button", { name: "Pilih tanggal" }).click();
-    await page.locator(`td[data-day="${iso}"] button`).click();
+    // On the last day of a month `today + 2` clamps onto today, and the
+    // popover can also be swallowed by the overlay of the select that just
+    // closed, so retry opening it until the day cell is really there.
+    await expect(async () => {
+      const cell = page.locator(`td[data-day="${iso}"] button`);
+      if ((await cell.count()) === 0) {
+        await page.getByRole("button", { name: "Pilih tanggal" }).click();
+      }
+      await expect(cell).toBeEnabled({ timeout: 2_000 });
+      await cell.click({ timeout: 2_000 });
+    }).toPass({ timeout: 30_000 });
 
     const created = page.waitForResponse(
       (response) =>

@@ -34,7 +34,13 @@ test.describe("Dashboard - Today's WIB quick stats", () => {
     // keep a copy while the route is still alive.
     await page.route("**/dashboard-enhancement/quick-stats*", async (route) => {
       const response = await route.fetch();
-      body = (await response.json().catch(() => null)) as QuickStats | null;
+      // A redirect has no body to read, and Firefox threw "Response body is
+      // unavailable for redirect responses" here — the shell bounces through
+      // /login for a beat before the session rehydrates. Leave `body` unset so
+      // the poll below waits for the request that really carried the stats.
+      body = response.ok()
+        ? ((await response.json().catch(() => null)) as QuickStats | null)
+        : null;
       await route.fulfill({ response });
     });
 
