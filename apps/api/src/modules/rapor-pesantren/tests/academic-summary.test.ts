@@ -60,6 +60,27 @@ describe('rapor getAcademicSummary', () => {
     ]);
   });
 
+  it('buckets monthly trend on the WIB calendar at the month boundary', async () => {
+    mocked.grade.findMany.mockResolvedValue([
+      {
+        subjectId: 'sub-1',
+        score: 80,
+        // 00:30 WIB on 1 Feb 2026, stored as 17:30Z on 31 Jan (UTC month = Jan).
+        gradedAt: new Date('2026-01-31T17:30:00.000Z'),
+        subject: { name: 'Fiqih', passingScore: 70 },
+      },
+    ]);
+
+    const result = await getAcademicSummary(
+      's1',
+      new Date('2026-01-01'),
+      new Date('2026-06-30'),
+      config
+    );
+
+    expect(result.monthlyTrend).toEqual([{ month: '2026-02', average: 80 }]);
+  });
+
   it('returns an empty summary when there are no grades', async () => {
     mocked.grade.findMany.mockResolvedValue([]);
     const result = await getAcademicSummary(
