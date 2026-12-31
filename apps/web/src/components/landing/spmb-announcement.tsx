@@ -132,6 +132,21 @@ function rememberShownThisVisit(periodId: string) {
  * `scroll-padding-bottom` makes the browser scroll a focused element clear of
  * the card, and the same space at the end of the body lets the last links of
  * the footer scroll above it too. Both are removed when the card closes.
+ *
+ * `scroll-padding-bottom` alone is not enough: WebKit ignores it when focus
+ * scrolls the page, so a Tab into the footer stopped with the link exactly at
+ * the viewport edge — inside the card. The `focusin` handler therefore moves a
+ * focused element out of the card itself, on every engine; the body padding is
+ * the scroll room that makes the last links reachable. It runs once on the
+ * event and once in the next frame, because an engine may scroll the element
+ * into view only after dispatching the event; the second run is a no-op when
+ * the first one already cleared it.
+ *
+ * Focus a pointer press caused is left where the browser put it: the page is
+ * only moved when focus arrived by keyboard, because scrolling between
+ * `pointerdown` and `pointerup` takes the click away from the link that was
+ * pressed. A link beside the card (not under it) is never moved either — both
+ * axes must overlap before the page scrolls.
  */
 function useReserveBottom(
   open: boolean,
@@ -153,11 +168,61 @@ function useReserveBottom(
       root.style.scrollPaddingBottom = `${space}px`;
       body.style.paddingBottom = `${space}px`;
     };
+
+    const clearFocused = () => {
+      const card = ref.current;
+      const focused = document.activeElement;
+      if (!card || !focused || focused === document.body) return;
+      if (card.contains(focused)) return;
+      const box = card.getBoundingClientRect();
+      const rect = focused.getBoundingClientRect();
+      // Both axes: the footer's third column sits beside the card on a wide
+      // screen, so a purely vertical check scrolled a link that was never
+      // covered — under the pointer, before the click could land.
+      const overlaps =
+        rect.bottom > box.top &&
+        rect.top < box.bottom &&
+        rect.right > box.left &&
+        rect.left < box.right;
+      if (!overlaps) return;
+      window.scrollBy({ top: Math.ceil(rect.bottom - box.top) + 8 });
+    };
+
+    // A pointer press focuses its target before the button is released. Moving
+    // the page under the pointer then hands the release to whatever slid into
+    // place, so a click on a partially visible link never reaches it. Focus a
+    // pointer caused is left where the browser put it; only keyboard focus is
+    // scrolled clear of the card.
+    let pointerFocus = false;
+    const onPointerDown = () => {
+      pointerFocus = true;
+    };
+    const onPointerUp = () => {
+      pointerFocus = false;
+    };
+
+    let focusFrame = 0;
+    const onFocusIn = () => {
+      if (pointerFocus) return;
+      clearFocused();
+      window.cancelAnimationFrame(focusFrame);
+      focusFrame = window.requestAnimationFrame(clearFocused);
+    };
+
     const frame = window.requestAnimationFrame(apply);
     window.addEventListener("resize", apply);
+    document.addEventListener("pointerdown", onPointerDown, true);
+    document.addEventListener("pointerup", onPointerUp, true);
+    document.addEventListener("pointercancel", onPointerUp, true);
+    document.addEventListener("focusin", onFocusIn);
     return () => {
       window.cancelAnimationFrame(frame);
+      window.cancelAnimationFrame(focusFrame);
       window.removeEventListener("resize", apply);
+      document.removeEventListener("pointerdown", onPointerDown, true);
+      document.removeEventListener("pointerup", onPointerUp, true);
+      document.removeEventListener("pointercancel", onPointerUp, true);
+      document.removeEventListener("focusin", onFocusIn);
       root.style.scrollPaddingBottom = before.scroll;
       body.style.paddingBottom = before.pad;
     };
