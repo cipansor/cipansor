@@ -1,4 +1,5 @@
 import { prisma } from '@/lib/prisma';
+import { Errors } from '@/middleware/error';
 import { Prisma, BuildingCondition } from '@prisma/client';
 import {
   ListLandsQuery,
@@ -112,11 +113,14 @@ export async function updateLand(id: string, data: UpdateLandInput) {
 }
 
 export async function deleteLand(id: string) {
-  // Check if land has buildings
-  const buildingCount = await prisma.building.count({ where: { landId: id } });
+  const land = await prisma.land.findUnique({
+    where: { id },
+    select: { _count: { select: { buildings: true } } },
+  });
+  const buildingCount = land?._count.buildings ?? 0;
   if (buildingCount > 0) {
-    throw new Error(
-      'Tidak dapat menghapus tanah yang memiliki bangunan. Hapus bangunan terlebih dahulu.'
+    throw Errors.conflict(
+      `Tidak dapat menghapus tanah yang memiliki ${buildingCount} bangunan. Hapus bangunan terlebih dahulu.`
     );
   }
 
@@ -190,6 +194,26 @@ export async function getBuildingById(id: string) {
 }
 
 export async function createBuilding(data: CreateBuildingInput) {
+  // Kode tanah unik per unit, jadi dua unit dapat memakai kode yang sama dan
+  // pemilih tanah tidak dapat membedakannya. Gedung harus berdiri di bidang
+  // tanah unitnya sendiri, bukan di bidang unit lain yang kodenya kebetulan
+  // sama.
+  if (!data.landId) {
+    throw Errors.validation('Tanah wajib dipilih.');
+  }
+  const land = await prisma.land.findUnique({
+    where: { id: data.landId },
+    select: { unitId: true, code: true },
+  });
+  if (!land) {
+    throw Errors.notFound('Tanah');
+  }
+  if (land.unitId !== data.unitId) {
+    throw Errors.validation(
+      `Tanah ${land.code} milik unit lain. Pilih tanah dari unit gedung ini.`
+    );
+  }
+
   return prisma.building.create({
     data: {
       unitId: data.unitId,
@@ -211,6 +235,20 @@ export async function createBuilding(data: CreateBuildingInput) {
 }
 
 export async function updateBuilding(id: string, data: UpdateBuildingInput) {
+  if (data.landId) {
+    const [building, land] = await Promise.all([
+      prisma.building.findUnique({ where: { id }, select: { unitId: true } }),
+      prisma.land.findUnique({ where: { id: data.landId }, select: { unitId: true, code: true } }),
+    ]);
+    if (!building) throw Errors.notFound('Gedung');
+    if (!land) throw Errors.notFound('Tanah');
+    if (land.unitId !== building.unitId) {
+      throw Errors.validation(
+        `Tanah ${land.code} milik unit lain. Pilih tanah dari unit gedung ini.`
+      );
+    }
+  }
+
   return prisma.building.update({
     where: { id },
     data: {
@@ -346,7 +384,52 @@ export async function getRoomById(id: string) {
   });
 }
 
+/**
+ * Luas ruangan yang tersimpan: isian eksplisit bila ada, selain itu hasil
+ * panjang × lebar. Dialog hanya meminta dimensi, jadi tanpa ini kolom Luas
+ * tetap kosong untuk ruangan yang jelas berukuran.
+ *
+ * `undefined` berarti "jangan sentuh kolom itu" — penting untuk PATCH, yang
+ * boleh tidak mengirim dimensi sama sekali.
+ */
+function areaFromDimensions(
+  length?: number | null,
+  width?: number | null,
+  area?: number | null
+): number | undefined {
+  if (area != null && area > 0) return area;
+  if (length != null && width != null && length > 0 && width > 0) {
+    return Math.round(length * width * 100) / 100;
+  }
+  return undefined;
+}
+
+/**
+ * Dimensi ruangan dari badan permintaan, sudah dipastikan berupa angka.
+ *
+ * Badan permintaan JSON dapat tiba sebagai array atau teks, dan keduanya punya
+ * `.length` — membacanya begitu saja lalu menyimpannya sebagai panjang ruangan
+ * adalah type confusion (CodeQL). Karena itu bentuknya dipastikan objek lebih
+ * dulu, lalu tiap dimensi diperiksa sebagai angka; tanpa pemeriksaan itu
+ * `Math.round(length * width)` dapat menjadi NaN.
+ */
+function roomDimensions(data: unknown) {
+  if (typeof data !== 'object' || data === null || Array.isArray(data)) {
+    throw Errors.badRequest('Badan permintaan harus berupa objek');
+  }
+  const body = data as { length?: unknown; width?: unknown; area?: unknown };
+  const number = (value: unknown) =>
+    typeof value === 'number' && Number.isFinite(value) ? value : undefined;
+  return {
+    length: number(body.length),
+    width: number(body.width),
+    area: number(body.area),
+  };
+}
+
 export async function createRoom(data: CreateRoomInput) {
+  const { length, width, area } = roomDimensions(data);
+
   return prisma.facilityRoom.create({
     data: {
       unitId: data.unitId,
@@ -355,9 +438,9 @@ export async function createRoom(data: CreateRoomInput) {
       code: data.code,
       name: data.name,
       floor: data.floor,
-      length: data.length,
-      width: data.width,
-      area: data.area,
+      length,
+      width,
+      area: areaFromDimensions(length, width, area) ?? null,
       capacity: data.capacity,
       condition: data.condition,
       facilities: data.facilities ?? Prisma.JsonNull,
@@ -372,6 +455,12 @@ export async function createRoom(data: CreateRoomInput) {
 }
 
 export async function updateRoom(id: string, data: UpdateRoomInput) {
+  const { length, width, area } = roomDimensions(data);
+  // `roomDimensions` reports a non-number as `undefined`, which Prisma reads as
+  // "leave the column alone". A caller that clears a dimension sends `null`, so
+  // it must stay `null` here or the API answers 200 and keeps the old size.
+  const clearedDimension = data.length === null || data.width === null;
+
   return prisma.facilityRoom.update({
     where: { id },
     data: {
@@ -380,9 +469,15 @@ export async function updateRoom(id: string, data: UpdateRoomInput) {
       code: data.code,
       name: data.name,
       floor: data.floor,
-      length: data.length,
-      width: data.width,
-      area: data.area,
+      length: data.length === null ? null : length,
+      width: data.width === null ? null : width,
+      // An explicit area wins, even when a dimension is cleared in the same
+      // request; clearing a dimension only clears the area it would have
+      // derived, never one the caller sent.
+      area:
+        data.area === null
+          ? null
+          : (areaFromDimensions(length, width, area) ?? (clearedDimension ? null : undefined)),
       capacity: data.capacity,
       condition: data.condition,
       facilities: data.facilities === null ? Prisma.JsonNull : data.facilities,
@@ -391,8 +486,49 @@ export async function updateRoom(id: string, data: UpdateRoomInput) {
   });
 }
 
+/**
+ * Hapus ruangan yang tidak lagi dirujuk.
+ *
+ * Penghapusan berjalan di dalam transaksi yang mengunci baris ruangan lebih
+ * dulu. Baris baru yang merujuk ruangan ini — keluhan atau aset — meminta kunci
+ * `KEY SHARE` pada baris yang sama, sehingga tidak ada rujukan yang bisa masuk
+ * di antara hitungan dan penghapusan. Tanpa kunci itu, keluhan yang tersimpan
+ * setelah hitungan kehilangan lokasinya tanpa pemberitahuan (`SetNull`).
+ *
+ * Rujukan aktif dan riwayat dipisahkan: aset yang sudah dihapus tetap menyimpan
+ * ruangan ini sebagai lokasi historisnya, dan penghapusan ruangan akan
+ * mengosongkan riwayat itu. Karena itu ruangan yang hanya dirujuk riwayat
+ * ditolak dengan arahan untuk menonaktifkannya, bukan dihapus diam-diam.
+ */
 export async function deleteRoom(id: string) {
-  return prisma.facilityRoom.delete({ where: { id } });
+  return prisma.$transaction(async (tx) => {
+    const locked = await tx.$queryRaw<{ id: string }[]>`
+      SELECT id FROM "facility_rooms" WHERE id = ${id} FOR UPDATE
+    `;
+    if (locked.length === 0) {
+      throw Errors.notFound('Ruangan');
+    }
+
+    const [activeAssets, archivedAssets, complaintCount] = await Promise.all([
+      tx.asset.count({ where: { roomId: id, deletedAt: null } }),
+      tx.asset.count({ where: { roomId: id, deletedAt: { not: null } } }),
+      tx.complaint.count({ where: { roomId: id } }),
+    ]);
+
+    if (activeAssets > 0 || complaintCount > 0) {
+      throw Errors.conflict(
+        `Tidak dapat menghapus ruangan yang masih dirujuk oleh ${activeAssets} aset dan ${complaintCount} keluhan. Pindahkan atau hapus rujukan tersebut terlebih dahulu.`
+      );
+    }
+
+    if (archivedAssets > 0) {
+      throw Errors.conflict(
+        `Ruangan ini masih menjadi lokasi riwayat ${archivedAssets} aset yang sudah dihapus, dan menghapusnya akan mengosongkan riwayat itu. Nonaktifkan ruangan ini untuk mengarsipkannya.`
+      );
+    }
+
+    return tx.facilityRoom.delete({ where: { id } });
+  });
 }
 
 // ==================== SUMMARY SERVICE ====================

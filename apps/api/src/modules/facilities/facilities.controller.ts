@@ -97,12 +97,6 @@ export async function deleteLand(req: Request, res: Response, next: NextFunction
       message: 'Tanah berhasil dihapus',
     });
   } catch (error) {
-    if (error instanceof Error && error.message.includes('bangunan')) {
-      return res.status(400).json({
-        success: false,
-        message: error.message,
-      });
-    }
     next(error);
   }
 }
