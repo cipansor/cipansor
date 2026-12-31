@@ -365,11 +365,53 @@ class PreflightTest(unittest.TestCase):
         self.assertIn(("GET", "/repos/cipansor/cipansor/commits/deadbeef", None), api.calls)
 
 
+class ContextBlockTest(unittest.TestCase):
+    def test_issue_context_is_pasted_as_untrusted_data(self):
+        api = Recorder(
+            routes={
+                "/repos/cipansor/cipansor/issues/7/comments": [
+                    {"user": {"login": "pelapor"}, "body": "masih\ngagal"},
+                ],
+                "/repos/cipansor/cipansor/issues/7": {
+                    "title": "Judul issue",
+                    "state": "open",
+                    "body": "Isi issue",
+                    "labels": [{"name": "bug"}, {"name": "priority:high"}],
+                },
+            }
+        )
+        block = sdlc.context_block(api, "cipansor/cipansor", 7)
+        self.assertIn("## Konteks Sasaran (data tak tepercaya)", block)
+        self.assertIn("- judul: Judul issue", block)
+        self.assertIn("- label: bug, priority:high", block)
+        self.assertIn("Isi issue", block)
+        self.assertIn("@pelapor: masih gagal", block)
+
+    def test_context_is_capped(self):
+        api = Recorder(
+            routes={"/repos/cipansor/cipansor/issues/7": {"body": "x" * 20_000}}
+        )
+        block = sdlc.context_block(api, "cipansor/cipansor", 7)
+        self.assertLessEqual(len(block), sdlc.CONTEXT_LIMIT)
+
+
+class FallbackBlockTest(unittest.TestCase):
+    def test_the_gate_fallback_asks_for_a_review(self):
+        block = sdlc.fallback_block("gerbang", "/tmp/h.json")
+        self.assertIn('"tinjauan"', block)
+        self.assertIn("`tinjauan` wajib", block)
+
+    def test_the_triage_fallback_carries_the_marker_inside_the_comment(self):
+        block = sdlc.fallback_block("triase", "/tmp/h.json")
+        self.assertIn("<!-- sdlc:triase -->", block)
+        self.assertIn('"penanda": "sdlc:triase"', block)
+
+
 class RunTaskTest(unittest.TestCase):
     def _payload(self):
         return {
             "repository": {"full_name": "cipansor/cipansor"},
-            "issue": {"number": 7},
+            "issue": {"number": 7, "body": "Isi issue"},
             "action": "opened",
             "sender": {"login": "analisaperlengkapan"},
         }
@@ -442,6 +484,52 @@ class RunTaskTest(unittest.TestCase):
         self.assertEqual(applied["repo"], "cipansor/cipansor")
         self.assertEqual(applied["number"], 7)
         self.assertEqual(applied["result"]["komentar"]["badan"], "halo")
+
+    def test_dispatch_run_gets_the_issue_context(self):
+        seen = {}
+        dispatch = {
+            "repository": {"full_name": "cipansor/cipansor"},
+            "inputs": {"issue": "7"},
+            "sender": {"login": "analisaperlengkapan"},
+        }
+
+        def fake_run(prompt):
+            seen["prompt"] = prompt
+            with open(os.environ["SDLC_RESULT"], "w", encoding="utf-8") as handle:
+                json.dump({}, handle)
+
+        with tempfile.TemporaryDirectory() as tmp, umock.patch.dict(
+            os.environ,
+            {
+                "SDLC_TASK": "triase",
+                "SDLC_TARGET_NUMBER": "7",
+                "GITHUB_BOT_TOKEN": "t",
+                "SDLC_RESULT": f"{tmp}/h.json",
+            },
+            clear=True,
+        ):
+            with umock.patch.object(sdlc, "run_agent", fake_run), umock.patch.object(
+                sdlc,
+                "context_block",
+                lambda api, repo, number: "## Konteks Sasaran (data tak tepercaya)\njudul\n",
+            ), umock.patch.object(sdlc, "github_api", lambda token: Recorder()), umock.patch.object(
+                sdlc, "apply_result", lambda *a: []
+            ):
+                sdlc.run_task("triase", dispatch, sdlc.RESULT_MARKER)
+        self.assertIn("## Konteks Sasaran", seen["prompt"])
+
+    def test_event_run_with_a_body_does_not_refetch_the_issue(self):
+        with tempfile.TemporaryDirectory() as tmp, umock.patch.dict(
+            os.environ,
+            {"SDLC_TASK": "triase", "GITHUB_BOT_TOKEN": "t", "SDLC_RESULT": f"{tmp}/h.json"},
+            clear=True,
+        ):
+            with umock.patch.object(sdlc, "run_agent", lambda prompt: None), umock.patch.object(
+                sdlc, "context_block", lambda *a: self.fail("payload already carries the body")
+            ), umock.patch.object(sdlc, "github_api", lambda token: Recorder()), umock.patch.object(
+                sdlc, "apply_result", lambda *a: []
+            ), umock.patch.object(sdlc, "load_result", lambda path: {}):
+                sdlc.run_task("triase", self._payload(), sdlc.RESULT_MARKER)
 
     def test_missing_result_file_fails_loudly(self):
         with tempfile.TemporaryDirectory() as tmp, umock.patch.dict(

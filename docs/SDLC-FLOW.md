@@ -881,7 +881,11 @@ sama dengan `Issue label sync`, sehingga tautan panel Development ikut dihitung.
 Urutan tulisnya juga tetap: body, lalu pencabutan label, baru pemasangan label,
 supaya `label-guard.sh` tidak mencabut `ready` yang baru dipasang berdampingan
 dengan `question`; hasil yang memasang `ready` tanpa mencabut konfliknya ditolak
-sebelum ada yang dikirim. Prompt tanpa
+sebelum ada yang dikirim. Untuk dispatch yang payload-nya tidak membawa isi
+issue (`workflow_dispatch` dari `label-guard.yml`), runner membaca judul, label,
+isi, dan sepuluh komentar terakhir lebih dulu dan menempelkannya sebagai
+`## Konteks Sasaran (data tak tepercaya)` — agen tidak perlu memakai kuota
+permintaan tanpa token untuk itu. Prompt tanpa
 penanda tetap memakai mode lama (agen memegang tokennya sendiri), sehingga
 perubahan prompt di `cipansor/cipansor-bot` dan runner di sini bisa merge dalam
 urutan apa pun. Sebelum men-dispatch, status

@@ -11,8 +11,7 @@ import os
 import pathlib
 import sys
 import types
-import unittest
-import unittest.mock as umock
+from unittest import TestCase, mock as umock
 
 SCRIPT = pathlib.Path(__file__).resolve().parents[1] / "sdlc-agent.py"
 
@@ -28,7 +27,7 @@ def load_module():
 sdlc = load_module()
 
 
-class EnvTest(unittest.TestCase):
+class EnvTest(TestCase):
     def test_unset_uses_default(self):
         with umock.patch.dict(os.environ, {}, clear=True):
             self.assertEqual(sdlc.env("MISSING", "bawaan"), "bawaan")
@@ -48,7 +47,7 @@ class EnvTest(unittest.TestCase):
                 sdlc.env("LLM_API_KEY", required=True)
 
 
-class TargetTest(unittest.TestCase):
+class TargetTest(TestCase):
     def test_issue_number_from_payload(self):
         payload = {
             "repository": {"full_name": "cipansor/cipansor"},
@@ -57,8 +56,10 @@ class TargetTest(unittest.TestCase):
         self.assertEqual(sdlc.target_of(payload), ("cipansor/cipansor", 12, None))
 
     def test_manual_dispatch_falls_back_to_env(self):
+        # `SDLC_TARGET_NUMBER` is a string; the PR number is a number, and
+        # GraphQL rejects a string for `Int!`.
         with umock.patch.dict(os.environ, {"SDLC_TARGET_NUMBER": "77"}, clear=True):
-            self.assertEqual(sdlc.target_of({}), ("", "77", None))
+            self.assertEqual(sdlc.target_of({}), ("", 77, None))
 
     def test_block_carries_head_and_pr_ref(self):
         payload = {
@@ -115,7 +116,7 @@ class TargetTest(unittest.TestCase):
             self.assertEqual(sdlc.target_block({}), "")
 
 
-class TargetShaTest(unittest.TestCase):
+class TargetShaTest(TestCase):
     def test_reviewed_sha_wins_over_the_event_head(self):
         # `workflow_run`/manual dispatch carries no `pull_request`, and a
         # request can resolve a newer head than the event: the pinned commit
@@ -145,7 +146,7 @@ class TargetShaTest(unittest.TestCase):
         self.assertIn("- hasil: /tmp/hasil.json", block)
 
 
-class RunAgentTest(unittest.TestCase):
+class RunAgentTest(TestCase):
     def test_llm_key_is_gone_before_the_agent_runs(self):
         # The agent's terminal inherits this process's environment, and issue
         # text is public data. The LLM key must not be reachable from there.
@@ -196,7 +197,7 @@ class RunAgentTest(unittest.TestCase):
         self.assertEqual(seen.get("GH_TOKEN"), "ghs_bot")
 
 
-class PayloadTest(unittest.TestCase):
+class PayloadTest(TestCase):
     def test_empty_payload(self):
         self.assertEqual(sdlc.payload_block({}), "")
 
@@ -207,4 +208,6 @@ class PayloadTest(unittest.TestCase):
 
 
 if __name__ == "__main__":
+    import unittest
+
     unittest.main()
