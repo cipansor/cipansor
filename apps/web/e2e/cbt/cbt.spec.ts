@@ -30,7 +30,7 @@ type AuthSession = Awaited<ReturnType<typeof apiLogin>>;
 async function createQuestionBank(
   session: AuthSession,
   label: string,
-): Promise<string> {
+): Promise<{ id: string; title: string }> {
   const [units, subjects, teachers] = await Promise.all([
     apiRequest<{ data: Array<{ id: string; name: string }> }>(
       session,
@@ -47,19 +47,20 @@ async function createQuestionBank(
   expect(subjects.data?.[0], "seeded subject required").toBeTruthy();
   expect(teachers.data?.[0], "seeded teacher required").toBeTruthy();
 
+  const title = `Bank ${label} E2E ${Date.now()}`;
   const bank = await apiRequest<{ data: { id: string } }>(
     session,
     "POST",
     "/cbt/banks",
     {
-      title: `Bank ${label} E2E ${Date.now()}`,
+      title,
       description: `E2E ${label}`,
       unitId: units.data?.[0]?.id,
       subjectId: subjects.data[0].id,
       teacherId: teachers.data[0].id,
     },
   );
-  return bank.data.id;
+  return { id: bank.data.id, title };
 }
 
 test.describe("CBT Exams & Grading", () => {
@@ -90,65 +91,79 @@ test.describe("CBT Exams & Grading", () => {
     await injectSession(page, session);
 
     const title = `UTS E2E ${Date.now()}`;
+    // Own bank, not "the first one in the list": other tests create and delete
+    // banks in parallel, and one deactivated between this form's fetch and its
+    // submit makes the API answer "This Question Bank has been deactivated" —
+    // the WebKit flake that motivated #1165. A bank this test owns cannot be
+    // deleted by another test.
+    const bank = await createQuestionBank(session, "ujian");
 
-    await page.goto("/cbt/exams/new");
-    await expect(
-      page.getByRole("heading", { name: /buat ujian baru/i }),
-    ).toBeVisible();
+    try {
+      await page.goto("/cbt/exams/new");
+      await expect(
+        page.getByRole("heading", { name: /buat ujian baru/i }),
+      ).toBeVisible();
 
-    await page
-      .getByLabel(/Nama Ujian|Judul/i)
-      .first()
-      .fill(title)
-      .catch(async () => {
-        await page.locator('input[name="title"]').fill(title);
-      });
+      await page
+        .getByLabel(/Nama Ujian|Judul/i)
+        .first()
+        .fill(title)
+        .catch(async () => {
+          await page.locator('input[name="title"]').fill(title);
+        });
 
-    // The form's selects are independent Radix comboboxes rendered in order:
-    // 0=Tipe Ujian (prefilled), 1=Unit, 2=Tahun Ajaran, 3=Mapel, 4=Kelas,
-    // 5=Guru, 6=Bank Soal. Each is populated from the real API — pick the
-    // first available option. Triggers/options animate; on starved runners
-    // they never pass Playwright's "stable" gate, so force-click once visible.
-    const pickFirst = async (index: number) => {
-      const trigger = page.locator('button[role="combobox"]').nth(index);
-      // Center it: the iOS install banner is fixed to the bottom and would
-      // swallow the click on the last combobox (Bank Soal) on mobile Safari.
-      await trigger.evaluate((el) =>
-        el.scrollIntoView({ block: "center", inline: "center" }),
+      // The form's selects are independent Radix comboboxes rendered in order:
+      // 0=Tipe Ujian (prefilled), 1=Unit, 2=Tahun Ajaran, 3=Mapel, 4=Kelas,
+      // 5=Guru, 6=Bank Soal. Each is populated from the real API — pick the
+      // first available option, except the bank, which must be this test's.
+      // Triggers/options animate; on starved runners they never pass
+      // Playwright's "stable" gate, so force-click once visible.
+      const pickOption = async (index: number, name?: string | RegExp) => {
+        const trigger = page.locator('button[role="combobox"]').nth(index);
+        // Center it: the iOS install banner is fixed to the bottom and would
+        // swallow the click on the last combobox (Bank Soal) on mobile Safari.
+        await trigger.evaluate((el) =>
+          el.scrollIntoView({ block: "center", inline: "center" }),
+        );
+        await trigger.click({ force: true });
+        const listbox = page.getByRole("listbox");
+        await expect(listbox).toBeVisible();
+        const option = name
+          ? listbox.getByRole("option", { name }).first()
+          : listbox.getByRole("option").first();
+        await option.waitFor({ state: "visible" });
+        await option.click({ force: true });
+        await expect(listbox).toBeHidden();
+      };
+
+      for (const idx of [1, 2, 3, 4, 5]) {
+        await pickOption(idx);
+      }
+      await pickOption(6, bank.title);
+
+      await page.locator('input[name="scheduledAt"]').fill("2026-12-10T08:00");
+      await page
+        .getByRole("button", { name: /Simpan|Buat|Jadwalkan/i })
+        .first()
+        .click();
+
+      // Persisted through the real API — redirect back to the list
+      await page.waitForURL("**/cbt/exams", { timeout: 15000 });
+
+      // Verify the exam exists via the API, then clean it up through the new
+      // guarded delete endpoint.
+      const list = await apiRequest<{ data: SeedExam[] }>(
+        session,
+        "GET",
+        "/cbt/exams?limit=100",
       );
-      await trigger.click({ force: true });
-      const listbox = page.getByRole("listbox");
-      await expect(listbox).toBeVisible();
-      const option = listbox.getByRole("option").first();
-      await option.waitFor({ state: "visible" });
-      await option.click({ force: true });
-      await expect(listbox).toBeHidden();
-    };
-
-    for (const idx of [1, 2, 3, 4, 5, 6]) {
-      await pickFirst(idx);
-    }
-
-    await page.locator('input[name="scheduledAt"]').fill("2026-12-10T08:00");
-    await page
-      .getByRole("button", { name: /Simpan|Buat|Jadwalkan/i })
-      .first()
-      .click();
-
-    // Persisted through the real API — redirect back to the list
-    await page.waitForURL("**/cbt/exams", { timeout: 15000 });
-
-    // Verify the exam exists via the API, then clean it up through the new
-    // guarded delete endpoint.
-    const list = await apiRequest<{ data: SeedExam[] }>(
-      session,
-      "GET",
-      "/cbt/exams?limit=100",
-    );
-    const created = list.data?.find((e) => e.title === title);
-    expect(created, "created exam should be persisted").toBeTruthy();
-    if (created) {
-      await apiRequest(session, "DELETE", `/cbt/exams/${created.id}`);
+      const created = list.data?.find((e) => e.title === title);
+      expect(created, "created exam should be persisted").toBeTruthy();
+      if (created) {
+        await apiRequest(session, "DELETE", `/cbt/exams/${created.id}`);
+      }
+    } finally {
+      await apiRequest(session, "DELETE", `/cbt/banks/${bank.id}`);
     }
   });
 
@@ -158,7 +173,7 @@ test.describe("CBT Exams & Grading", () => {
     const session = await apiLogin(SEED_USERS.superAdmin);
     await injectSession(page, session);
 
-    const bankId = await createQuestionBank(session, "opsi");
+    const { id: bankId } = await createQuestionBank(session, "opsi");
 
     try {
       await page.goto(`/cbt/banks/${bankId}`);
@@ -229,7 +244,7 @@ test.describe("CBT Exams & Grading", () => {
     const session = await apiLogin(SEED_USERS.superAdmin);
     await injectSession(page, session);
 
-    const bankId = await createQuestionBank(session, "spasi");
+    const { id: bankId } = await createQuestionBank(session, "spasi");
 
     try {
       await apiRequest(session, "POST", `/cbt/banks/${bankId}/questions`, {
@@ -262,7 +277,7 @@ test.describe("CBT Exams & Grading", () => {
     const session = await apiLogin(SEED_USERS.superAdmin);
     await injectSession(page, session);
 
-    const bankId = await createQuestionBank(session, "kunci-geser");
+    const { id: bankId } = await createQuestionBank(session, "kunci-geser");
     const content = `Soal kunci geser E2E ${Date.now()}`;
 
     try {
@@ -345,7 +360,7 @@ test.describe("CBT Exams & Grading", () => {
     const session = await apiLogin(SEED_USERS.superAdmin);
     await injectSession(page, session);
 
-    const bankId = await createQuestionBank(session, "kunci");
+    const { id: bankId } = await createQuestionBank(session, "kunci");
 
     try {
       await page.goto(`/cbt/banks/${bankId}`);

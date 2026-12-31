@@ -157,7 +157,14 @@ test.describe("Asrama — tambah, kamar, penghuni, hapus", () => {
       row.getByRole("cell", { name: KAMAR, exact: true }),
     ).toBeVisible();
 
-    await row.getByRole("button", { name: `Ubah ${KAMAR}` }).click();
+    // The "Kamar ditambahkan" toast can swallow the first click on the row
+    // action, leaving no dialog behind; retry until the form is on screen.
+    await expect(async () => {
+      await row.getByRole("button", { name: `Ubah ${KAMAR}` }).click();
+      await expect(
+        page.getByRole("dialog").getByLabel("Kapasitas"),
+      ).toBeVisible({ timeout: 2_000 });
+    }).toPass({ timeout: 20_000 });
     dialog = page.getByRole("dialog");
     await dialog.getByLabel("Kapasitas").fill("1");
     await dialog.getByRole("button", { name: "Simpan" }).click();

@@ -5,6 +5,41 @@ import {
   fillForm,
 } from "./helpers/page-helpers";
 import { LoginPage } from "./page-objects";
+import { SEED_USERS, apiLogin, apiRequest } from "./helpers/auth-api";
+
+/**
+ * These tests save a real register as the super admin, for whichever class the
+ * select offers first. Whatever they write is removed afterwards so the shared
+ * day stays as the developer left it.
+ *
+ * Only rows that appear *after* the test started are removed: the local stack
+ * is a seeded database a person may also be using, and a register typed in by
+ * hand carries the same recorder as the test's own rows. A read-only test adds
+ * no row, so it deletes none.
+ */
+const todaysMarks = async (session: Awaited<ReturnType<typeof apiLogin>>) => {
+  const today = new Date().toLocaleDateString("en-CA", {
+    timeZone: "Asia/Jakarta",
+  });
+  return (
+    await apiRequest<{ data: { id: string; recordedBy?: { id: string } }[] }>(
+      session,
+      "GET",
+      `/attendance?date=${today}&limit=100`,
+    )
+  ).data;
+};
+
+const removeMarksWrittenSince = async (known: Set<string>) => {
+  const session = await apiLogin(SEED_USERS.superAdmin);
+  for (const row of await todaysMarks(session)) {
+    if (known.has(row.id)) continue;
+    if (row.recordedBy?.id !== session.user.id) continue;
+    await apiRequest(session, "DELETE", `/attendance/${row.id}`).catch(
+      () => undefined,
+    );
+  }
+};
 
 /**
  * Attendance Module E2E Tests
@@ -12,6 +47,17 @@ import { LoginPage } from "./page-objects";
  */
 
 test.describe("Attendance - Daily Marking", () => {
+  let marksBefore = new Set<string>();
+
+  test.beforeEach(async () => {
+    const session = await apiLogin(SEED_USERS.superAdmin);
+    marksBefore = new Set((await todaysMarks(session)).map((row) => row.id));
+  });
+
+  test.afterEach(async () => {
+    await removeMarksWrittenSince(marksBefore).catch(() => undefined);
+  });
+
   test.beforeEach(async ({ page }) => {
     const login = new LoginPage(page);
     await login.goto();

@@ -159,6 +159,16 @@ test.describe("Hak subjek data pribadi", () => {
       page.getByRole("heading", { name: "Permintaan Data Pribadi" }),
     ).toBeVisible();
 
+    // The form is a controlled client component. Typing before React hydrates
+    // fills the DOM, then hydration resets the inputs to its empty state and
+    // the browser's own `required` validation stops the submit without a
+    // request — the WebKit flake in #1165 (its trace had no POST at all).
+    // Switching tabs is client-side state, so it proves hydration has happened.
+    await page.getByRole("tab", { name: "Masukkan kode verifikasi" }).click();
+    await expect(page.locator("#dsr-verifyCode")).toBeVisible();
+    await page.getByRole("tab", { name: "Ajukan permintaan" }).click();
+    await expect(page.locator("#dsr-registrationNo")).toBeVisible();
+
     await page
       .getByLabel("Nomor pendaftaran SPMB")
       .fill(registrant.registrationNo);
@@ -168,7 +178,17 @@ test.describe("Hak subjek data pribadi", () => {
       .getByLabel("Email atau nomor telepon Anda")
       .fill("pemohon.e2e@example.com");
     await page.getByLabel("Rincian permintaan").fill(detail);
+    const accepted = page.waitForResponse(
+      (response) =>
+        response.url().endsWith("/api/data-subject-requests/public") &&
+        response.request().method() === "POST",
+      { timeout: 20_000 },
+    );
     await page.getByRole("button", { name: "Kirim permintaan" }).click();
+    expect(
+      (await accepted).status(),
+      "permintaan publik harus diterima (202)",
+    ).toBe(202);
 
     // Langkah pertama tidak mengungkap data subjek apa pun — hanya nomor
     // permintaan dan ke mana kode dikirim.

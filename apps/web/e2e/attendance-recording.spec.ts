@@ -148,9 +148,16 @@ test.beforeAll(async () => {
     "GET",
     `/classes/${class1A}/enrollments`,
   );
-  const first = enrolled.data[0]?.student;
-  expect(first, "the seed enrols pupils in SD 1A").toBeTruthy();
-  pupil = { id: first.id, name: first.user?.name ?? "" };
+  // A pupil with no mark today, so the first save of the register *creates*
+  // their row. The register is shared with `attendance-module` and with anyone
+  // using the seeded local stack, and emptying it to make room deleted their
+  // work; picking a free pupil needs no deletion at all.
+  const marked = new Set(
+    (await registerOf(class1A)).map((row) => row.studentId),
+  );
+  const free = enrolled.data.find((entry) => !marked.has(entry.student.id));
+  expect(free, "the seed enrols an unmarked pupil in SD 1A").toBeTruthy();
+  pupil = { id: free!.student.id, name: free!.student.user?.name ?? "" };
 
   await purge();
 });
