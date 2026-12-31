@@ -16,70 +16,14 @@ import { Skeleton } from "@/components/ui/skeleton";
 import {
   usePayment,
   paymentMethodLabel,
-  Money,
   VERIFICATION_LABELS,
 } from "@/hooks/use-finance";
 import { useSettings } from "@/hooks/use-settings";
-
-function formatCurrency(amount: Money) {
-  return new Intl.NumberFormat("id-ID", {
-    style: "currency",
-    currency: "IDR",
-    minimumFractionDigits: 0,
-  }).format(Number(amount));
-}
+import { formatCurrency, terbilang } from "@/lib/number";
 
 /** The payment's id, short enough to print and quote on the phone. */
 function transactionNumber(id: string) {
   return id.slice(0, 8).toUpperCase();
-}
-
-function terbilang(angka: number): string {
-  const satuan = [
-    "",
-    "Satu",
-    "Dua",
-    "Tiga",
-    "Empat",
-    "Lima",
-    "Enam",
-    "Tujuh",
-    "Delapan",
-    "Sembilan",
-    "Sepuluh",
-    "Sebelas",
-  ];
-
-  if (angka < 12) {
-    return satuan[angka];
-  } else if (angka < 20) {
-    return satuan[angka - 10] + " Belas";
-  } else if (angka < 100) {
-    return satuan[Math.floor(angka / 10)] + " Puluh " + satuan[angka % 10];
-  } else if (angka < 200) {
-    return "Seratus " + terbilang(angka - 100);
-  } else if (angka < 1000) {
-    return satuan[Math.floor(angka / 100)] + " Ratus " + terbilang(angka % 100);
-  } else if (angka < 2000) {
-    return "Seribu " + terbilang(angka - 1000);
-  } else if (angka < 1000000) {
-    return (
-      terbilang(Math.floor(angka / 1000)) + " Ribu " + terbilang(angka % 1000)
-    );
-  } else if (angka < 1000000000) {
-    return (
-      terbilang(Math.floor(angka / 1000000)) +
-      " Juta " +
-      terbilang(angka % 1000000)
-    );
-  } else if (angka < 1000000000000) {
-    return (
-      terbilang(Math.floor(angka / 1000000000)) +
-      " Miliar " +
-      terbilang(angka % 1000000000)
-    );
-  }
-  return "";
 }
 
 interface ReceiptPageProps {
@@ -97,6 +41,10 @@ export default function PaymentReceiptPage({ params }: ReceiptPageProps) {
   // still in review, or was rejected, must not print as one.
   const isFinal = payment?.verificationStatus === "FINAL_APPROVED";
   const student = payment?.invoice?.student;
+  // A receipt is a whole-rupiah document: the amount line and the words below
+  // it are rounded the same way, so they never disagree on an old fractional
+  // row (#1188).
+  const amount = Math.round(Number(payment?.amount ?? 0));
   const { data: settings } = useSettings();
 
   // Get institution info from settings
@@ -242,15 +190,13 @@ export default function PaymentReceiptPage({ params }: ReceiptPageProps) {
                   <span>
                     :{" "}
                     <strong className="text-lg">
-                      {formatCurrency(payment.amount)}
+                      {formatCurrency(amount)}
                     </strong>
                   </span>
                 </div>
                 <div className="grid grid-cols-[140px_1fr] gap-2">
                   <span>Terbilang</span>
-                  <span className="italic">
-                    : {terbilang(Number(payment.amount)).trim()} Rupiah
-                  </span>
+                  <span className="italic">: {terbilang(amount)} Rupiah</span>
                 </div>
                 <div className="grid grid-cols-[140px_1fr] gap-2">
                   <span>Untuk Pembayaran</span>

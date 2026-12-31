@@ -1,4 +1,5 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
+import { Prisma } from '@prisma/client';
 
 /**
  * A course enrollment opens an invoice numbered `INV-CRS-YYYYMM-NNNNN`, where
@@ -29,7 +30,7 @@ const COURSE = {
   unitId: 'unit-1',
   name: 'Bahasa Arab Dasar',
   // A Prisma Decimal: the service asks `price.gt(0)` before invoicing.
-  price: { gt: (n: number) => 250000 > n, toString: () => '250000' },
+  price: new Prisma.Decimal(250000),
   maxParticipants: 20,
   _count: { enrollments: 0 },
 };
@@ -98,6 +99,21 @@ describe('course invoice number follows the WIB month', () => {
 
     expect(lookedUpPrefix()).toBe('INV-CRS-202701');
     expect(invoiceNumber()).toBe('INV-CRS-202701-00001');
+  });
+});
+
+describe('course invoice amount is whole rupiah (#1188)', () => {
+  it('rounds a legacy sen price into the bill the receipt will print', async () => {
+    vi.setSystemTime(new Date('2026-11-15T03:00:00.000Z'));
+    tx.invoice.findFirst.mockResolvedValue(null);
+    tx.course.findUnique.mockResolvedValue({
+      ...COURSE,
+      price: new Prisma.Decimal('250000.63'),
+    });
+
+    await enroll();
+
+    expect(tx.invoice.create.mock.calls[0][0].data.amount.toString()).toBe('250001');
   });
 });
 

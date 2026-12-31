@@ -69,6 +69,10 @@ interface Invoice {
   invoiceNumber: string;
   amount: number;
   paidAmount: number;
+  /** Sub-rupiah remainder written off when the bill was settled. */
+  roundingAdjustment?: number;
+  /** Whole rupiah that settles the bill, computed by the API. */
+  settlementAmount?: number;
   dueDate: string;
   status: string;
   paymentType: {
@@ -155,12 +159,18 @@ function UploadProofDialog({
   const [submitting, setSubmitting] = useState(false);
 
   const remaining = invoice
-    ? Number(invoice.amount) - Number(invoice.paidAmount)
+    ? Number(invoice.amount) -
+      Number(invoice.paidAmount) -
+      Number(invoice.roundingAdjustment ?? 0)
     : 0;
+  // Proofs are whole rupiah too; an old fractional bill is settled by paying
+  // the amount the API computed, so a half-rupiah remainder cannot round the
+  // other way than the server does (#1188).
+  const payable = invoice?.settlementAmount ?? Math.round(remaining);
 
   useEffect(() => {
     if (invoice) {
-      setAmount(String(remaining));
+      setAmount(String(payable));
       setFile(null);
       setReferenceNo("");
       setMethod("BANK_TRANSFER");
@@ -174,8 +184,8 @@ function UploadProofDialog({
       toast.error("Pilih berkas bukti pembayaran terlebih dahulu");
       return;
     }
-    const value = Number(amount);
-    if (!value || value <= 0 || value > remaining) {
+    const value = Math.round(Number(amount));
+    if (!value || value <= 0 || value > payable) {
       toast.error("Nominal harus di antara 1 dan sisa tagihan");
       return;
     }
@@ -228,6 +238,8 @@ function UploadProofDialog({
             <Input
               id="proof-amount"
               type="number"
+              min={1}
+              step={1}
               value={amount}
               onChange={(e) => setAmount(e.target.value)}
             />
@@ -606,8 +618,17 @@ export default function FinancePage() {
                                   <p className="text-sm text-yellow-600">
                                     Sisa:{" "}
                                     {formatCurrency(
-                                      Number(invoice.amount) -
-                                        Number(invoice.paidAmount),
+                                      // The figure the parent must pay: a bill
+                                      // carrying sen is settled in whole rupiah,
+                                      // and the upload dialog offers the same.
+                                      invoice.settlementAmount ??
+                                        Math.round(
+                                          Number(invoice.amount) -
+                                            Number(invoice.paidAmount) -
+                                            Number(
+                                              invoice.roundingAdjustment ?? 0,
+                                            ),
+                                        ),
                                     )}
                                   </p>
                                 )}
