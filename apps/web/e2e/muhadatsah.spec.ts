@@ -320,13 +320,70 @@ test.describe("Muhadatsah - Partner Matching", () => {
     const partnerName = partner.data.name ?? partner.data.user?.name;
     expect(partnerName).toBeTruthy();
 
+    // The form reads the partner from the schedule's own scoped endpoint; the
+    // full student profile (email, attendance, wallet) is not what a schedule
+    // needs and was never gated per unit.
+    const profileReads: string[] = [];
+    page.on("request", (request) => {
+      if (/\/students\/[^/?]+$/.test(new URL(request.url()).pathname)) {
+        profileReads.push(request.url());
+      }
+    });
+    const candidateRead = page.waitForRequest((request) =>
+      request.url().includes(`/muhadatsah/match-partners/${partnerId}`),
+    );
+
     await pick.click();
 
     await expect(
       page.getByRole("heading", { name: NEW_HEADING, level: 1 }),
     ).toBeVisible();
     expect(page.url()).toContain(`partnerId=${partnerId}`);
+    await candidateRead;
+    expect(profileReads).toEqual([]);
     await expect(page.getByText(partnerName!).first()).toBeVisible();
+  });
+
+  test("mengganti unit tidak menghapus partner yang sudah dipilih", async ({
+    page,
+  }) => {
+    // The session's unit is Santri 1's, so changing it must clear Santri 1 —
+    // but the partner may come from another unit (a musyrif pairs santri
+    // across the asrama) and must survive the change.
+    const session = await loginAs(page, "superAdmin");
+    await gotoAuthedPage(page, "/muhadatsah", HEADING);
+
+    await page.getByRole("tab", { name: "Cari Partner" }).click();
+    const pick = page.getByRole("link", { name: "Pilih" }).first();
+    await expect(pick).toBeVisible();
+    const partnerId = new URL(
+      (await pick.getAttribute("href"))!,
+      "http://localhost",
+    ).searchParams.get("partnerId")!;
+    const candidate = await apiRequest<{
+      data: { name: string; unitId: string };
+    }>(session, "GET", `/muhadatsah/match-partners/${partnerId}`);
+
+    await pick.click();
+    await expect(
+      page.getByRole("heading", { name: NEW_HEADING, level: 1 }),
+    ).toBeVisible();
+    await expect(page.getByText(candidate.data.name).first()).toBeVisible();
+
+    // Unit is the first combobox of the form; pick a unit other than the one
+    // the partner brought in.
+    const units = await apiRequest<{
+      data: Array<{ id: string; name: string }>;
+    }>(session, "GET", "/units");
+    const otherUnit = units.data.find(
+      (unit) => unit.id !== candidate.data.unitId,
+    );
+    expect(otherUnit).toBeTruthy();
+
+    await page.getByRole("combobox").nth(0).click();
+    await page.getByRole("option", { name: otherUnit!.name }).click();
+
+    await expect(page.getByText(candidate.data.name).first()).toBeVisible();
   });
 });
 
@@ -547,6 +604,112 @@ test.describe("Muhadatsah - Penilaian", () => {
     await expect(summary.getByText("81", { exact: true })).toBeVisible();
 
     await apiRequest(session, "DELETE", `/muhadatsah/${created.data.id}`);
+  });
+});
+
+test.describe("Muhadatsah - Koreksi dan nilai nol", () => {
+  /** A throwaway session of the signed-in admin, scored through the API. */
+  const scoredSession = async (
+    session: Awaited<ReturnType<typeof apiLoginNew>>,
+    rubric: number,
+    feedback: string,
+  ) => {
+    const students = await apiRequest<{
+      data: Array<{ id: string; unitId: string }>;
+    }>(session, "GET", "/students?limit=1");
+    const student = students.data[0];
+    const created = await apiRequest<{ data: { id: string } }>(
+      session,
+      "POST",
+      "/muhadatsah",
+      {
+        unitId: student.unitId,
+        studentId: student.id,
+        scheduledAt: new Date(
+          Date.now() + 13 * 24 * 60 * 60 * 1000,
+        ).toISOString(),
+        language: "Arabic",
+        topic: `E2E koreksi ${Date.now()}`,
+      },
+    );
+    await apiRequest(
+      session,
+      "POST",
+      `/muhadatsah/${created.data.id}/evaluate`,
+      {
+        fluencyScore: rubric,
+        grammarScore: rubric,
+        vocabularyScore: rubric,
+        pronunciationScore: rubric,
+        feedback,
+      },
+    );
+    return created.data.id;
+  };
+
+  test("Edit Penilaian menyimpan koreksi sesi yang sudah selesai", async ({
+    page,
+  }) => {
+    // The form reopened the stored rubric but saved with the initial
+    // evaluation's operation, which the API refused with 409 for a COMPLETED
+    // session — so a typo could never be fixed.
+    const session = await apiLoginNew(SEED_USERS.superAdmin);
+    const id = await scoredSession(session, 75, "Catatan awal");
+
+    await loginAs(page, "superAdmin");
+    await gotoAuthedPage(
+      page,
+      `/muhadatsah/${id}/evaluate`,
+      "Penilaian Muhadatsah",
+    );
+
+    // 75 previews as B; the stored grade must be the same B.
+    const summary = page
+      .locator('[data-slot="card"]')
+      .filter({ hasText: "Ringkasan Nilai" });
+    await expect(summary.getByText("75", { exact: true })).toBeVisible();
+    await expect(summary.getByText("B", { exact: true })).toBeVisible();
+
+    const saved = page.waitForResponse(
+      (response) =>
+        response.request().method() === "POST" &&
+        response.url().includes(`/muhadatsah/${id}/evaluate`),
+    );
+    await page.getByRole("button", { name: "Simpan Penilaian" }).click();
+
+    const response = await saved;
+    expect(response.status()).toBe(200);
+    const body = await response.json();
+    expect(body.data).toMatchObject({ totalScore: 75, grade: "B" });
+
+    // The stored result is the corrected one, not the old grade.
+    await expect(
+      page.getByRole("heading", { name: DETAIL_HEADING, level: 1 }),
+    ).toBeVisible();
+    await expect(page.getByText("75 - B").first()).toBeVisible();
+
+    await apiRequest(session, "DELETE", `/muhadatsah/${id}`);
+  });
+
+  test("sesi bernilai nol tetap menampilkan hasil evaluasi", async ({
+    page,
+  }) => {
+    // Zero is a score, not "not scored": the result card used to test
+    // truthiness, so a rubric of four zeros hid the total, the grade and the
+    // teacher's note from the santri.
+    const session = await apiLoginNew(SEED_USERS.superAdmin);
+    const id = await scoredSession(session, 0, "Belum bisa menyusun kalimat");
+
+    await loginAs(page, "superAdmin");
+    await gotoAuthedPage(page, `/muhadatsah/${id}`, DETAIL_HEADING);
+
+    await expect(
+      page.getByRole("heading", { name: "Hasil Evaluasi" }),
+    ).toBeVisible();
+    await expect(page.getByText("0 - E").first()).toBeVisible();
+    await expect(page.getByText("Belum bisa menyusun kalimat")).toBeVisible();
+
+    await apiRequest(session, "DELETE", `/muhadatsah/${id}`);
   });
 });
 

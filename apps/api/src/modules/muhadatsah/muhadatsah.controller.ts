@@ -129,6 +129,15 @@ export class MuhadatsahController {
     }
   }
 
+  async getPartnerCandidate(req: Request, res: Response, next: NextFunction) {
+    try {
+      const result = await muhadatsahService.getPartnerCandidate(req.params.id, req.user!);
+      res.json({ success: true, data: result });
+    } catch (error) {
+      next(error);
+    }
+  }
+
   async matchPartners(req: Request, res: Response, next: NextFunction) {
     try {
       const unitId = (req.query.unitId as string) || undefined;

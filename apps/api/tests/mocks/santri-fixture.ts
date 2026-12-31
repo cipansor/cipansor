@@ -19,6 +19,7 @@ export const SANTRI_SMP = {
   userId: 'u-santri-smp',
   parentIds: ['u-wali-smp'],
   deletedAt: null,
+  status: 'active',
 };
 export const SANTRI_SMA = {
   id: 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb',
@@ -26,8 +27,22 @@ export const SANTRI_SMA = {
   userId: 'u-santri-sma',
   parentIds: ['u-wali-sma'],
   deletedAt: null,
+  status: 'active',
 };
-const SANTRI = [SANTRI_SMP, SANTRI_SMA];
+/**
+ * Graduated: `alumni.service` flips the status and keeps the profile, so this
+ * santri still matches `{}` and `{ unitId }` and is only excluded by an
+ * explicit status filter.
+ */
+export const SANTRI_ALUMNI = {
+  id: 'cccccccc-cccc-4ccc-8ccc-cccccccccccc',
+  unitId: SMA,
+  userId: 'u-santri-alumni',
+  parentIds: ['u-wali-sma'],
+  deletedAt: null,
+  status: 'alumni',
+};
+const SANTRI = [SANTRI_SMP, SANTRI_SMA, SANTRI_ALUMNI];
 
 /** Who asks. The pesantren's staff are pinned to the pesantren unit. */
 export const ACTORS = {
@@ -49,6 +64,7 @@ export interface SantriLike {
   userId: string;
   parentIds: string[];
   deletedAt: null;
+  status: string;
 }
 
 /** Whether `where` (a `StudentWhereInput` of the shapes above) matches `s`. */
@@ -70,6 +86,8 @@ export function studentMatches(s: SantriLike, where: Where | undefined): boolean
         return s.userId === v;
       case 'deletedAt':
         return s.deletedAt === v;
+      case 'status':
+        return s.status === v;
       case 'parents': {
         const parentId = ((v as Where).some as Where).parentId as string;
         return s.parentIds.includes(parentId);
@@ -83,5 +101,5 @@ export function studentMatches(s: SantriLike, where: Where | undefined): boolean
 /** `prisma.student.findFirst`, over the fixture. */
 export async function findStudentLike(args: { where?: Where }) {
   const found = SANTRI.find((s) => studentMatches(s, args.where));
-  return found ? { id: found.id, unitId: found.unitId } : null;
+  return found ? { id: found.id, unitId: found.unitId, status: found.status } : null;
 }

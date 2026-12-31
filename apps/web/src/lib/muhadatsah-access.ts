@@ -1,4 +1,5 @@
-import { getEffectiveRole, type RbacUser } from "@/lib/rbac";
+import { LEGACY_ROLE_EXPANSION } from "@cipansor/shared";
+import { getActiveRoleCode, type RbacUser } from "@/lib/rbac";
 
 /**
  * Apa yang boleh dilakukan akun ini di layar Muhadatsah.
@@ -8,14 +9,28 @@ import { getEffectiveRole, type RbacUser } from "@/lib/rbac";
  * Super Admin dan admin unit; menjadwalkan, menilai, dan membatalkan juga guru.
  * Tombol yang tampil adalah tombol yang tidak akan dijawab 403.
  *
- * Peran masih dibaca sebagai `UserRole` (legacy) karena modul API-nya juga;
- * ubah bersama-sama saat modul itu pindah ke `RoleCode` (aturan emas 3).
+ * Dibaca dari `RoleCode` penugasan aktif, bukan dari bucket `UserRole` lama:
+ * `authorize()` memperluas `UserRole.X` menjadi daftar RoleCode
+ * (`LEGACY_ROLE_EXPANSION`) dan membandingkannya dengan roleCode di token.
+ * Bucket lama menjawab berbeda — `getEffectiveRole` dapat jatuh ke kolom peran
+ * lama dan menggolongkan setiap kode yang tidak dikenal sebagai staf, sehingga
+ * gerbang ini dan API tidak lagi menjawab hal yang sama.
  */
+const WRITE_ROLE_CODES = new Set([
+  ...LEGACY_ROLE_EXPANSION.SUPER_ADMIN,
+  ...LEGACY_ROLE_EXPANSION.UNIT_ADMIN,
+  ...LEGACY_ROLE_EXPANSION.TEACHER,
+]);
+
+const DELETE_ROLE_CODES = new Set([
+  ...LEGACY_ROLE_EXPANSION.SUPER_ADMIN,
+  ...LEGACY_ROLE_EXPANSION.UNIT_ADMIN,
+]);
+
 export function muhadatsahAccessOf(user: RbacUser | null | undefined) {
-  const role = getEffectiveRole(user);
+  const roleCode = getActiveRoleCode(user);
   return {
-    canWrite:
-      role === "SUPER_ADMIN" || role === "UNIT_ADMIN" || role === "TEACHER",
-    canDelete: role === "SUPER_ADMIN" || role === "UNIT_ADMIN",
+    canWrite: !!roleCode && WRITE_ROLE_CODES.has(roleCode),
+    canDelete: !!roleCode && DELETE_ROLE_CODES.has(roleCode),
   };
 }

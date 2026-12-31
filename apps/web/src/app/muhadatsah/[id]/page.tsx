@@ -60,6 +60,7 @@ import {
   getLanguageLabel,
 } from "@/hooks/use-muhadatsah";
 import { muhadatsahAccessOf } from "@/lib/muhadatsah-access";
+import { muhadatsahGrade, MUHADATSAH_GRADE_SCALE } from "@cipansor/shared";
 import { useAuthStore } from "@/stores/auth";
 
 // Scoring components for Muhadatsah
@@ -90,19 +91,21 @@ const SCORING_COMPONENTS = [
   },
 ];
 
-// Grade mapping
-const GRADE_INFO = [
-  { grade: "A", label: "Mumtaz", range: "86-100", color: "text-green-600" },
-  {
-    grade: "B",
-    label: "Jayyid Jiddan",
-    range: "71-85",
-    color: "text-blue-600",
-  },
-  { grade: "C", label: "Jayyid", range: "56-70", color: "text-yellow-600" },
-  { grade: "D", label: "Maqbul", range: "41-55", color: "text-orange-600" },
-  { grade: "E", label: "Rasib", range: "0-40", color: "text-red-600" },
-];
+// Colour per grade; the bands and labels come from @cipansor/shared so the
+// legend cannot disagree with the grade the API stored.
+const GRADE_COLORS: Record<string, string> = {
+  A: "text-green-600",
+  B: "text-blue-600",
+  C: "text-yellow-600",
+  D: "text-orange-600",
+  E: "text-red-600",
+};
+const GRADE_INFO = MUHADATSAH_GRADE_SCALE.map((step) => ({
+  grade: step.grade,
+  label: step.label,
+  range: muhadatsahGrade(step.min).range,
+  color: GRADE_COLORS[step.grade],
+}));
 
 export default function MuhadatsahDetailPage() {
   const params = useParams();
@@ -262,7 +265,7 @@ export default function MuhadatsahDetailPage() {
                       {muhadatsah.unit?.name || "-"}
                     </p>
                   </div>
-                  {isCompleted && muhadatsah.totalScore && (
+                  {isCompleted && muhadatsah.totalScore != null && (
                     <div className="mt-3 pt-3 border-t">
                       <div className="flex items-center justify-between">
                         <span className="text-sm text-muted-foreground">
@@ -320,7 +323,7 @@ export default function MuhadatsahDetailPage() {
           </Card>
 
           {/* Evaluation Results - Only if completed */}
-          {isCompleted && muhadatsah.totalScore && (
+          {isCompleted && muhadatsah.totalScore != null && (
             <Card>
               <CardHeader>
                 <CardTitle className="flex items-center gap-2">
@@ -357,11 +360,7 @@ export default function MuhadatsahDetailPage() {
                     </Badge>
                   </div>
                   <p className="mt-2 text-muted-foreground">
-                    {muhadatsah.grade === "A" && "Mumtaz (Istimewa)"}
-                    {muhadatsah.grade === "B" && "Jayyid Jiddan (Sangat Baik)"}
-                    {muhadatsah.grade === "C" && "Jayyid (Baik)"}
-                    {muhadatsah.grade === "D" && "Maqbul (Cukup)"}
-                    {muhadatsah.grade === "E" && "Rasib (Perlu Peningkatan)"}
+                    {muhadatsahGrade(muhadatsah.totalScore).label}
                   </p>
                 </div>
 

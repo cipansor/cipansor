@@ -60,11 +60,15 @@ import { Badge } from "@/components/ui/badge";
 import { Separator } from "@/components/ui/separator";
 import { Avatar, AvatarFallback } from "@/components/ui/avatar";
 
-import { useStudents, useStudent } from "@/hooks/use-students";
+import { useStudents } from "@/hooks/use-students";
 import { muhadatsahAccessOf } from "@/lib/muhadatsah-access";
 import { useAuthStore } from "@/stores/auth";
 import { useUnits } from "@/hooks/use-units";
-import { useCreateMuhadatsah, useMatchPartners } from "@/hooks/use-muhadatsah";
+import {
+  useCreateMuhadatsah,
+  useMatchPartners,
+  usePartnerCandidate,
+} from "@/hooks/use-muhadatsah";
 import { STUDENT_STATUS } from "@cipansor/shared";
 
 // Form Schema
@@ -186,8 +190,10 @@ export default function NewMuhadatsahPage() {
 
   // The preset partner's unit is not part of the match-partners payload, so the
   // santri is read once to fill both the unit (which loads the roster) and the
-  // partner field; otherwise picking a unit would clear the preselection.
-  const { data: presetPartner } = useStudent(presetPartnerId);
+  // partner field; otherwise picking a unit would clear the preselection. The
+  // read goes through the schedule's own endpoint, scoped and ACTIVE-only, not
+  // the full student profile.
+  const { data: presetPartner } = usePartnerCandidate(presetPartnerId);
   useEffect(() => {
     if (!presetPartner) return;
     setValue("unitId", presetPartner.unitId);
@@ -196,8 +202,18 @@ export default function NewMuhadatsahPage() {
 
   // Get selected student and partner info
   const selectedStudent = students.find((s) => s.id === selectedStudentId);
+  // A partner chosen before the unit changed is no longer in the unit-filtered
+  // list; read it back by id so the field keeps its name instead of going
+  // blank while the schedule still carries the partner.
+  const { data: partnerOutsideList } = usePartnerCandidate(
+    selectedPartnerId &&
+      !availablePartners.some((s) => s.id === selectedPartnerId)
+      ? selectedPartnerId
+      : undefined,
+  );
   const selectedPartner =
     availablePartners.find((s) => s.id === selectedPartnerId) ??
+    partnerOutsideList ??
     (presetPartner?.id === selectedPartnerId ? presetPartner : undefined);
 
   // Random partner assignment
@@ -331,9 +347,12 @@ export default function NewMuhadatsahPage() {
                   <Select
                     value={selectedUnitId}
                     onValueChange={(value) => {
+                      // The session's unit is Santri 1's unit, so Santri 1 must
+                      // be chosen again. The partner may come from another unit
+                      // (a musyrif pairs santri across the asrama) and is kept;
+                      // the API checks each participant's scope.
                       setValue("unitId", value);
                       setValue("studentId", "");
-                      setValue("partnerId", "");
                     }}
                   >
                     <SelectTrigger>

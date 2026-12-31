@@ -1,7 +1,12 @@
 import { prisma } from '@/lib/prisma';
 import { Errors } from '@/middleware/error';
 import { Prisma } from '@prisma/client';
-import { CLASS_ENROLLMENT_STATUS } from '@cipansor/shared';
+import {
+  CLASS_ENROLLMENT_STATUS,
+  muhadatsahGrade,
+  muhadatsahTotalScore,
+  STUDENT_STATUS,
+} from '@cipansor/shared';
 import {
   assertStudentInScope,
   onlyScopedStudents,
@@ -82,6 +87,25 @@ function readable(currentUser: AuthenticatedUser, unitId?: string): Prisma.Muhad
     ...onlyScopedStudents(studentScope(currentUser)),
     ...(unitId ? { unitId } : {}),
   };
+}
+
+/**
+ * The partner of a session: a santri the writer reaches, still active, not
+ * deleted. Graduation (`alumni.service`) only flips the status, so without the
+ * ACTIVE check a profile handed over from a link keeps being schedulable.
+ */
+async function assertActivePartner(partnerId: string, currentUser: AuthenticatedUser) {
+  const partner = await prisma.student.findFirst({
+    where: { id: partnerId, deletedAt: null },
+    select: { id: true, status: true },
+  });
+  if (!partner) {
+    throw Errors.notFound('Partner student not found');
+  }
+  if (partner.status !== STUDENT_STATUS.ACTIVE) {
+    throw Errors.badRequest('Partner bukan santri aktif');
+  }
+  await assertStudentInScope(partner.id, currentUser);
 }
 
 export class MuhadatsahService {
@@ -257,16 +281,15 @@ export class MuhadatsahService {
       throw Errors.badRequest('Santri ini bukan santri unit yang dipilih');
     }
 
-    // Verify partner if provided — a santri the writer reaches as well.
+    // Verify partner if provided — a santri the writer reaches as well, and
+    // still a santri: graduation turns the status to ALUMNI and leaves the
+    // profile in place, so a link or an old bookmark would otherwise pair an
+    // active santri with someone who has left.
     if (input.partnerId) {
-      const partner = await prisma.student.findFirst({
-        where: { id: input.partnerId, deletedAt: null },
-        select: { id: true },
-      });
-      if (!partner) {
-        throw Errors.notFound('Partner student not found');
+      if (input.partnerId === input.studentId) {
+        throw Errors.badRequest('Santri 1 dan partner tidak boleh orang yang sama');
       }
-      await assertStudentInScope(partner.id, currentUser);
+      await assertActivePartner(input.partnerId, currentUser);
     }
 
     const record = await prisma.muhadatsah.create({
@@ -319,20 +342,17 @@ export class MuhadatsahService {
   async evaluate(id: string, input: EvaluateMuhadatsahInput, currentUser: AuthenticatedUser) {
     const record = await this.getById(id, currentUser);
 
-    if (record.status === 'COMPLETED') {
-      throw Errors.conflict('This muhadatsah has already been evaluated');
-    }
-
+    // A completed session may be scored again: "Edit Penilaian" reopens the
+    // stored rubric, and a typo in one component has to be correctable. The
+    // total and the grade are recomputed from the new rubric, so a correction
+    // never leaves the two out of step. A cancelled session is not scored at
+    // all.
     if (record.status === 'CANCELLED') {
       throw Errors.conflict('Cannot evaluate a cancelled muhadatsah');
     }
 
-    // Calculate total score and grade
-    const totalScore = Math.round(
-      (input.fluencyScore + input.grammarScore + input.vocabularyScore + input.pronunciationScore) /
-        4
-    );
-    const grade = this.calculateGrade(totalScore);
+    const totalScore = muhadatsahTotalScore(input);
+    const grade = muhadatsahGrade(totalScore).grade;
 
     // Get evaluator's teacher ID
     const teacher = await prisma.teacher.findFirst({
@@ -573,7 +593,11 @@ export class MuhadatsahService {
     // who pair santri across the asrama — narrowed to one unit on request.
     const availableStudents = await prisma.student.findMany({
       where: {
-        AND: [studentScope(currentUser), unitId ? { unitId } : {}],
+        AND: [
+          studentScope(currentUser),
+          unitId ? { unitId } : {},
+          { status: STUDENT_STATUS.ACTIVE },
+        ],
         deletedAt: null,
         id: { notIn: Array.from(scheduledStudentIds) },
       },
@@ -597,16 +621,43 @@ export class MuhadatsahService {
     }));
   }
 
-  // ==================
-  // HELPERS
-  // ==================
-
-  private calculateGrade(score: number): string {
-    if (score >= 90) return 'A';
-    if (score >= 80) return 'B';
-    if (score >= 70) return 'C';
-    if (score >= 60) return 'D';
-    return 'E';
+  /**
+   * One candidate from a "Cari Partner" link, under the same scope and status
+   * rules as `matchPartners`.
+   *
+   * The form needs a unit and a name; it used to read `GET /students/:id`,
+   * which returns the email, attendance and wallet of any santri in reach of
+   * the caller — more than the schedule is allowed to see, and a profile the
+   * API never gated per unit.
+   */
+  async getPartnerCandidate(id: string, currentUser: AuthenticatedUser) {
+    const student = await prisma.student.findFirst({
+      where: {
+        AND: [studentScope(currentUser), { id, status: STUDENT_STATUS.ACTIVE }],
+        deletedAt: null,
+      },
+      select: {
+        id: true,
+        nis: true,
+        unitId: true,
+        user: { select: { name: true } },
+        enrollments: {
+          where: { status: CLASS_ENROLLMENT_STATUS.ACTIVE },
+          include: { class: { select: { name: true, level: true } } },
+          take: 1,
+        },
+      },
+    });
+    if (!student) {
+      throw Errors.notFound('Student not found');
+    }
+    return {
+      id: student.id,
+      nis: student.nis,
+      name: student.user.name,
+      unitId: student.unitId,
+      class: student.enrollments[0]?.class || null,
+    };
   }
 }
 

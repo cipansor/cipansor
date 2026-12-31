@@ -54,6 +54,11 @@ import {
   getGradeColor,
 } from "@/hooks/use-muhadatsah";
 import { muhadatsahAccessOf } from "@/lib/muhadatsah-access";
+import {
+  muhadatsahGrade,
+  muhadatsahTotalScore,
+  MUHADATSAH_GRADE_SCALE,
+} from "@cipansor/shared";
 import { useAuthStore } from "@/stores/auth";
 
 // Scoring components for Muhadatsah
@@ -88,14 +93,8 @@ const SCORING_COMPONENTS = [
   },
 ];
 
-// Calculate grade from score
-const calculateGrade = (score: number): { grade: string; label: string } => {
-  if (score >= 86) return { grade: "A", label: "Mumtaz (Istimewa)" };
-  if (score >= 71) return { grade: "B", label: "Jayyid Jiddan (Sangat Baik)" };
-  if (score >= 56) return { grade: "C", label: "Jayyid (Baik)" };
-  if (score >= 41) return { grade: "D", label: "Maqbul (Cukup)" };
-  return { grade: "E", label: "Rasib (Perlu Peningkatan)" };
-};
+// The grade table lives in @cipansor/shared: the preview and the stored grade
+// must agree, and they did not while each side carried its own thresholds.
 
 // The four components the API stores on the session (one rubric per session).
 interface RubricScores {
@@ -140,14 +139,19 @@ export default function EvaluateMuhadatsahPage() {
       return typeof update === "function" ? update(current) : update;
     });
 
-  // The API averages the same four components into the session's totalScore,
-  // so this is the number the session will carry.
-  const sessionScore = useMemo(() => {
-    const total = Object.values(scores).reduce((a, b) => a + b, 0);
-    return Math.round(total / 4);
-  }, [scores]);
+  // The API stores this same number, computed by the same shared function.
+  const sessionScore = useMemo(
+    () =>
+      muhadatsahTotalScore({
+        fluencyScore: scores.fluency,
+        grammarScore: scores.grammar,
+        vocabularyScore: scores.vocabulary,
+        pronunciationScore: scores.pronunciation,
+      }),
+    [scores],
+  );
 
-  const sessionGrade = calculateGrade(sessionScore);
+  const sessionGrade = muhadatsahGrade(sessionScore);
 
   const duration =
     durationEdit ?? (muhadatsah?.duration ? String(muhadatsah.duration) : "10");
@@ -241,7 +245,7 @@ export default function EvaluateMuhadatsahPage() {
     <div className="space-y-6">
       {SCORING_COMPONENTS.map((component) => {
         const score = scores[component.key as keyof RubricScores];
-        const gradeInfo = calculateGrade(score);
+        const gradeInfo = muhadatsahGrade(score);
         return (
           <div key={component.key} className="space-y-3">
             <div className="flex items-center justify-between">
@@ -480,16 +484,12 @@ export default function EvaluateMuhadatsahPage() {
 
               {/* Grade Legend */}
               <div className="grid grid-cols-5 gap-1 text-center text-xs">
-                {[
-                  { grade: "A", range: "86+" },
-                  { grade: "B", range: "71-85" },
-                  { grade: "C", range: "56-70" },
-                  { grade: "D", range: "41-55" },
-                  { grade: "E", range: "0-40" },
-                ].map((g) => (
-                  <div key={g.grade} className="p-1 bg-muted rounded">
-                    <span className="font-bold">{g.grade}</span>
-                    <p className="text-muted-foreground">{g.range}</p>
+                {MUHADATSAH_GRADE_SCALE.map((step) => (
+                  <div key={step.grade} className="p-1 bg-muted rounded">
+                    <span className="font-bold">{step.grade}</span>
+                    <p className="text-muted-foreground">
+                      {muhadatsahGrade(step.min).range}
+                    </p>
                   </div>
                 ))}
               </div>

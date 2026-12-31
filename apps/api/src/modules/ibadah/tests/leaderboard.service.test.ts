@@ -30,6 +30,7 @@ const SMP_2: SantriLike = {
   userId: 'u-santri-smp-2',
   parentIds: [],
   deletedAt: null,
+  status: 'active',
 };
 const SANTRI = [SANTRI_SMP, SMP_2, SANTRI_SMA];
 const PROFILE: Record<string, { name: string; nis: string; className: string }> = {

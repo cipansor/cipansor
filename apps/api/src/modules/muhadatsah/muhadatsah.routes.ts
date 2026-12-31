@@ -21,6 +21,8 @@ router.get('/upcoming', muhadatsahController.getUpcoming);
 router.get('/statistics', muhadatsahController.getStatistics);
 router.get('/top-performers', muhadatsahController.getTopPerformers);
 router.get('/match-partners', muhadatsahController.matchPartners);
+// Sebelum `/:id`, seperti rute statis lain di berkas ini.
+router.get('/match-partners/:id', muhadatsahController.getPartnerCandidate);
 router.get('/student/:studentId/history', muhadatsahController.getStudentHistory);
 
 // CRUD by ID

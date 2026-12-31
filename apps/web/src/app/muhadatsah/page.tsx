@@ -389,7 +389,7 @@ function MuhadatsahPageContent() {
                         </Badge>
                       </TableCell>
                       <TableCell>
-                        {record.totalScore ? (
+                        {record.totalScore != null ? (
                           <div className="flex items-center gap-2">
                             <Badge className={getGradeColor(record.grade)}>
                               {record.grade}
