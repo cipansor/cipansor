@@ -24,6 +24,8 @@ const prismaMock = vi.hoisted(() => ({
   facilityRoom: { create: vi.fn(), delete: vi.fn() },
   asset: { count: vi.fn() },
   complaint: { count: vi.fn() },
+  $queryRaw: vi.fn(),
+  $transaction: vi.fn((cb: (tx: unknown) => unknown) => cb(prismaMock)),
 }));
 
 // Only the database is mocked: the router, auth middleware, controller,
@@ -106,7 +108,12 @@ beforeEach(() => {
   prismaMock.facilityRoom.create.mockResolvedValue({ id: ROOM_ID, ...ROOM_PAYLOAD });
   prismaMock.land.delete.mockResolvedValue({ id: LAND_ID });
   prismaMock.facilityRoom.delete.mockResolvedValue({ id: ROOM_ID });
-  prismaMock.asset.count.mockResolvedValue(0);
+  prismaMock.$queryRaw.mockResolvedValue([{ id: ROOM_ID }]);
+  prismaMock.land.findUnique.mockResolvedValue({ unitId: UNIT_ID, code: 'TNH-E2E-01' });
+  // Rujukan aktif (deletedAt: null) dan riwayat (deletedAt: { not: null })
+  // dihitung terpisah, jadi jawabannya mengikuti `where`.
+  prismaMock.asset.count.mockImplementation((({ where }: { where: { deletedAt?: unknown } }) =>
+    Promise.resolve(where?.deletedAt === null ? 0 : 0)) as never);
   prismaMock.complaint.count.mockResolvedValue(0);
 });
 
@@ -157,6 +164,21 @@ describe('POST /facilities — the dialog payloads are accepted', () => {
     );
   });
 
+  /** The dialog asks for 8 m × 6 m and no area, and the list shows 48 m². */
+  it('stores the area the dimensions imply when the dialog sends none', async () => {
+    await auth(request(app).post('/facilities/rooms')).send(ROOM_PAYLOAD);
+
+    const data = prismaMock.facilityRoom.create.mock.calls[0][0].data as Record<string, unknown>;
+    expect(data.area).toBe(48);
+  });
+
+  it('keeps an explicitly entered area instead of the product', async () => {
+    await auth(request(app).post('/facilities/rooms')).send({ ...ROOM_PAYLOAD, area: 50 });
+
+    const data = prismaMock.facilityRoom.create.mock.calls[0][0].data as Record<string, unknown>;
+    expect(data.area).toBe(50);
+  });
+
   it('still rejects a payload that drops the required code (400)', async () => {
     const { code: _code, ...withoutCode } = LAND_PAYLOAD;
     const res = await auth(request(app).post('/facilities/lands')).send(withoutCode);
@@ -166,9 +188,14 @@ describe('POST /facilities — the dialog payloads are accepted', () => {
   });
 });
 
+/** Live assets (`deletedAt: null`) versus archived ones (`{ not: null }`). */
+const assetsReferencing = (active: number, archived: number) =>
+  prismaMock.asset.count.mockImplementation((({ where }: { where: { deletedAt?: unknown } }) =>
+    Promise.resolve(where?.deletedAt === null ? active : archived)) as never);
+
 describe('DELETE /facilities/rooms/:id — refuse while referenced', () => {
   it('returns 409 naming the asset and complaint counts, and deletes nothing', async () => {
-    prismaMock.asset.count.mockResolvedValue(2);
+    assetsReferencing(2, 0);
     prismaMock.complaint.count.mockResolvedValue(1);
 
     const res = await auth(request(app).delete(`/facilities/rooms/${ROOM_ID}`));
@@ -185,6 +212,41 @@ describe('DELETE /facilities/rooms/:id — refuse while referenced', () => {
 
     expect(res.status).toBe(200);
     expect(prismaMock.facilityRoom.delete).toHaveBeenCalledWith({ where: { id: ROOM_ID } });
+  });
+
+  /**
+   * Aset yang sudah dihapus tidak muncul lagi di inventaris, tetapi `roomId`
+   * -nya tetap tersimpan. Menghapus ruangan akan mengosongkan riwayat itu, jadi
+   * rujukan semacam ini ditolak dengan arahan yang dapat dikerjakan.
+   */
+  it('refuses while only deleted assets hold the room as history, pointing at deactivation', async () => {
+    assetsReferencing(0, 1);
+
+    const res = await auth(request(app).delete(`/facilities/rooms/${ROOM_ID}`));
+
+    expect(res.status).toBe(409);
+    expect(res.body.error.message).toContain('1 aset yang sudah dihapus');
+    expect(res.body.error.message).toContain('Nonaktifkan');
+    expect(prismaMock.facilityRoom.delete).not.toHaveBeenCalled();
+  });
+
+  it('locks the room row before counting, so a new reference cannot slip in', async () => {
+    await auth(request(app).delete(`/facilities/rooms/${ROOM_ID}`));
+
+    const sql = vi
+      .mocked(prismaMock.$queryRaw)
+      .mock.calls.map((call) => (call[0] as unknown as string[]).join(''))
+      .join(' ');
+    expect(sql).toContain('FOR UPDATE');
+  });
+
+  it('returns 404 for a room that no longer exists (200-message is not trusted)', async () => {
+    prismaMock.$queryRaw.mockResolvedValue([]);
+
+    const res = await auth(request(app).delete(`/facilities/rooms/${ROOM_ID}`));
+
+    expect(res.status).toBe(404);
+    expect(prismaMock.facilityRoom.delete).not.toHaveBeenCalled();
   });
 });
 
@@ -207,5 +269,31 @@ describe('DELETE /facilities/lands/:id — refuse while buildings exist', () => 
 
     expect(res.status).toBe(200);
     expect(prismaMock.land.delete).toHaveBeenCalledWith({ where: { id: LAND_ID } });
+  });
+});
+
+describe('POST /facilities/buildings — the land must belong to the building unit', () => {
+  const OTHER_UNIT = '99999999-9999-4999-8999-999999999999';
+
+  /**
+   * Kode tanah unik per unit, bukan global: dua unit dapat sama-sama punya
+   * `TNH-001`, dan pemilih yang hanya menampilkan kode membuat keduanya tidak
+   * terbedakan. Pilihan keliru harus ditolak, bukan tersimpan.
+   */
+  it('rejects a land owned by another unit (400) and stores nothing', async () => {
+    prismaMock.land.findUnique.mockResolvedValue({ unitId: OTHER_UNIT, code: 'TNH-001' });
+
+    const res = await auth(request(app).post('/facilities/buildings')).send(BUILDING_PAYLOAD);
+
+    expect(res.status).toBe(400);
+    expect(res.body.error.message).toContain('TNH-001');
+    expect(prismaMock.building.create).not.toHaveBeenCalled();
+  });
+
+  it('accepts a land owned by the same unit (201)', async () => {
+    const res = await auth(request(app).post('/facilities/buildings')).send(BUILDING_PAYLOAD);
+
+    expect(res.status).toBe(201);
+    expect(prismaMock.building.create).toHaveBeenCalled();
   });
 });

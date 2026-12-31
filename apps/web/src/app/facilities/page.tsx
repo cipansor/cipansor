@@ -144,6 +144,17 @@ export default function FacilitiesPage() {
     unitId: selectedUnit !== "ALL" ? selectedUnit : undefined,
     landId: selectedLand !== "ALL" ? selectedLand : undefined,
   });
+  /**
+   * Tanah untuk dialog gedung mengikuti unit yang dipilih *di dialog*, bukan
+   * filter unit halaman. Kode tanah unik per unit, jadi daftar halaman dapat
+   * memuat dua bidang berlabel sama dan menyimpan gedung pada bidang unit lain.
+   */
+  const { data: dialogLands } = useLands({
+    unitId: buildingForm.unitId || undefined,
+  });
+  const buildingLandOptions = buildingForm.unitId
+    ? (dialogLands ?? [])
+    : (lands ?? []);
   const { data: roomTypes, isLoading: loadingRoomTypes } = useRoomTypes();
   const { data: rooms, isLoading: loadingRooms } = useRooms({
     search: searchQuery,
@@ -905,7 +916,12 @@ export default function FacilitiesPage() {
                         <Select
                           value={buildingForm.unitId}
                           onValueChange={(val) =>
-                            setBuildingForm({ ...buildingForm, unitId: val })
+                            // Tanah unit lain tidak berlaku untuk gedung ini.
+                            setBuildingForm({
+                              ...buildingForm,
+                              unitId: val,
+                              landId: "",
+                            })
                           }
                         >
                           <SelectTrigger>
@@ -932,13 +948,21 @@ export default function FacilitiesPage() {
                             <SelectValue placeholder="Pilih tanah" />
                           </SelectTrigger>
                           <SelectContent>
-                            {lands?.map((land) => (
+                            {buildingLandOptions.map((land) => (
                               <SelectItem key={land.id} value={land.id}>
-                                {land.code}
+                                {land.code} — {land.address}
+                                {land.unit?.name ? ` (${land.unit.name})` : ""}
                               </SelectItem>
                             ))}
                           </SelectContent>
                         </Select>
+                        {buildingForm.unitId &&
+                          buildingLandOptions.length === 0 && (
+                            <p className="text-xs text-muted-foreground">
+                              Unit ini belum memiliki bidang tanah. Tambahkan
+                              tanah terlebih dahulu pada tab Tanah.
+                            </p>
+                          )}
                       </div>
                       <div className="grid grid-cols-2 gap-4">
                         <div className="grid gap-2">
@@ -1186,6 +1210,15 @@ export default function FacilitiesPage() {
                           />
                         </div>
                       </div>
+                      {roomForm.length > 0 && roomForm.width > 0 && (
+                        <p className="text-xs text-muted-foreground">
+                          Luas tersimpan:{" "}
+                          {(roomForm.length * roomForm.width).toLocaleString(
+                            "id-ID",
+                          )}{" "}
+                          m²
+                        </p>
+                      )}
                       <div className="grid gap-2">
                         <Label>Kondisi *</Label>
                         <Select

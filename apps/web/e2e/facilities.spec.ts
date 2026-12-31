@@ -40,6 +40,7 @@ interface BuildingRow {
 interface RoomRow {
   id: string;
   code: string;
+  area: number | null;
 }
 
 test.describe("Fasilitas — tambah tanah, gedung, dan ruang", () => {
@@ -141,7 +142,11 @@ test.describe("Fasilitas — tambah tanah, gedung, dan ruang", () => {
     await dialog.getByRole("combobox").nth(0).click();
     await page.getByRole("option").first().click();
     await dialog.getByRole("combobox").nth(1).click();
-    await page.getByRole("option", { name: LAND_CODE }).click();
+    // The option names the address as well as the code: the code is unique per
+    // unit, so two units can show the same one.
+    const landOption = page.getByRole("option", { name: LAND_CODE });
+    await expect(landOption).toContainText("Jl. Uji Fasilitas No. 1");
+    await landOption.click();
     await dialog.getByLabel("Luas Bangunan (m²)").fill("240");
     await dialog.getByRole("button", { name: "Simpan" }).click();
     await expect(page.getByText("Gedung berhasil ditambahkan")).toBeVisible();
@@ -170,6 +175,9 @@ test.describe("Fasilitas — tambah tanah, gedung, dan ruang", () => {
     await page.getByRole("option", { name: BUILDING_NAME }).click();
     await dialog.getByRole("combobox").nth(1).click();
     await page.getByRole("option", { name: roomTypeName }).click();
+    await dialog.getByLabel("Panjang (m)").fill("8");
+    await dialog.getByLabel("Lebar (m)").fill("6");
+    await expect(dialog.getByText("Luas tersimpan: 48 m²")).toBeVisible();
     await dialog.getByRole("button", { name: "Simpan" }).click();
     await expect(page.getByText("Ruang berhasil ditambahkan")).toBeVisible();
 
@@ -183,6 +191,8 @@ test.describe("Fasilitas — tambah tanah, gedung, dan ruang", () => {
     );
     const room = rooms.data.find((r) => r.code === ROOM_CODE)!;
     roomId = room.id;
+    // The dialog asked only for dimensions; the stored area is their product.
+    expect(room.area).toBe(48);
     expect(roomTypeId).toBeTruthy();
   });
 });

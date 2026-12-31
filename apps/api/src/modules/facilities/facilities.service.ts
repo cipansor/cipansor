@@ -194,6 +194,26 @@ export async function getBuildingById(id: string) {
 }
 
 export async function createBuilding(data: CreateBuildingInput) {
+  // Kode tanah unik per unit, jadi dua unit dapat memakai kode yang sama dan
+  // pemilih tanah tidak dapat membedakannya. Gedung harus berdiri di bidang
+  // tanah unitnya sendiri, bukan di bidang unit lain yang kodenya kebetulan
+  // sama.
+  if (!data.landId) {
+    throw Errors.validation('Tanah wajib dipilih.');
+  }
+  const land = await prisma.land.findUnique({
+    where: { id: data.landId },
+    select: { unitId: true, code: true },
+  });
+  if (!land) {
+    throw Errors.notFound('Tanah');
+  }
+  if (land.unitId !== data.unitId) {
+    throw Errors.validation(
+      `Tanah ${land.code} milik unit lain. Pilih tanah dari unit gedung ini.`
+    );
+  }
+
   return prisma.building.create({
     data: {
       unitId: data.unitId,
@@ -215,6 +235,20 @@ export async function createBuilding(data: CreateBuildingInput) {
 }
 
 export async function updateBuilding(id: string, data: UpdateBuildingInput) {
+  if (data.landId) {
+    const [building, land] = await Promise.all([
+      prisma.building.findUnique({ where: { id }, select: { unitId: true } }),
+      prisma.land.findUnique({ where: { id: data.landId }, select: { unitId: true, code: true } }),
+    ]);
+    if (!building) throw Errors.notFound('Gedung');
+    if (!land) throw Errors.notFound('Tanah');
+    if (land.unitId !== building.unitId) {
+      throw Errors.validation(
+        `Tanah ${land.code} milik unit lain. Pilih tanah dari unit gedung ini.`
+      );
+    }
+  }
+
   return prisma.building.update({
     where: { id },
     data: {
@@ -350,6 +384,26 @@ export async function getRoomById(id: string) {
   });
 }
 
+/**
+ * Luas ruangan yang tersimpan: isian eksplisit bila ada, selain itu hasil
+ * panjang × lebar. Dialog hanya meminta dimensi, jadi tanpa ini kolom Luas
+ * tetap kosong untuk ruangan yang jelas berukuran.
+ *
+ * `undefined` berarti "jangan sentuh kolom itu" — penting untuk PATCH, yang
+ * boleh tidak mengirim dimensi sama sekali.
+ */
+function areaFromDimensions(
+  length?: number | null,
+  width?: number | null,
+  area?: number | null
+): number | undefined {
+  if (area != null && area > 0) return area;
+  if (length != null && width != null && length > 0 && width > 0) {
+    return Math.round(length * width * 100) / 100;
+  }
+  return undefined;
+}
+
 export async function createRoom(data: CreateRoomInput) {
   return prisma.facilityRoom.create({
     data: {
@@ -361,7 +415,7 @@ export async function createRoom(data: CreateRoomInput) {
       floor: data.floor,
       length: data.length,
       width: data.width,
-      area: data.area,
+      area: areaFromDimensions(data.length, data.width, data.area) ?? null,
       capacity: data.capacity,
       condition: data.condition,
       facilities: data.facilities ?? Prisma.JsonNull,
@@ -386,7 +440,7 @@ export async function updateRoom(id: string, data: UpdateRoomInput) {
       floor: data.floor,
       length: data.length,
       width: data.width,
-      area: data.area,
+      area: areaFromDimensions(data.length, data.width, data.area),
       capacity: data.capacity,
       condition: data.condition,
       facilities: data.facilities === null ? Prisma.JsonNull : data.facilities,
@@ -395,18 +449,49 @@ export async function updateRoom(id: string, data: UpdateRoomInput) {
   });
 }
 
+/**
+ * Hapus ruangan yang tidak lagi dirujuk.
+ *
+ * Penghapusan berjalan di dalam transaksi yang mengunci baris ruangan lebih
+ * dulu. Baris baru yang merujuk ruangan ini — keluhan atau aset — meminta kunci
+ * `KEY SHARE` pada baris yang sama, sehingga tidak ada rujukan yang bisa masuk
+ * di antara hitungan dan penghapusan. Tanpa kunci itu, keluhan yang tersimpan
+ * setelah hitungan kehilangan lokasinya tanpa pemberitahuan (`SetNull`).
+ *
+ * Rujukan aktif dan riwayat dipisahkan: aset yang sudah dihapus tetap menyimpan
+ * ruangan ini sebagai lokasi historisnya, dan penghapusan ruangan akan
+ * mengosongkan riwayat itu. Karena itu ruangan yang hanya dirujuk riwayat
+ * ditolak dengan arahan untuk menonaktifkannya, bukan dihapus diam-diam.
+ */
 export async function deleteRoom(id: string) {
-  const [assetCount, complaintCount] = await Promise.all([
-    prisma.asset.count({ where: { roomId: id } }),
-    prisma.complaint.count({ where: { roomId: id } }),
-  ]);
-  if (assetCount > 0 || complaintCount > 0) {
-    throw Errors.conflict(
-      `Tidak dapat menghapus ruangan yang masih dirujuk oleh ${assetCount} aset dan ${complaintCount} keluhan. Pindahkan atau hapus rujukan tersebut terlebih dahulu.`
-    );
-  }
+  return prisma.$transaction(async (tx) => {
+    const locked = await tx.$queryRaw<{ id: string }[]>`
+      SELECT id FROM "facility_rooms" WHERE id = ${id} FOR UPDATE
+    `;
+    if (locked.length === 0) {
+      throw Errors.notFound('Ruangan');
+    }
 
-  return prisma.facilityRoom.delete({ where: { id } });
+    const [activeAssets, archivedAssets, complaintCount] = await Promise.all([
+      tx.asset.count({ where: { roomId: id, deletedAt: null } }),
+      tx.asset.count({ where: { roomId: id, deletedAt: { not: null } } }),
+      tx.complaint.count({ where: { roomId: id } }),
+    ]);
+
+    if (activeAssets > 0 || complaintCount > 0) {
+      throw Errors.conflict(
+        `Tidak dapat menghapus ruangan yang masih dirujuk oleh ${activeAssets} aset dan ${complaintCount} keluhan. Pindahkan atau hapus rujukan tersebut terlebih dahulu.`
+      );
+    }
+
+    if (archivedAssets > 0) {
+      throw Errors.conflict(
+        `Ruangan ini masih menjadi lokasi riwayat ${archivedAssets} aset yang sudah dihapus, dan menghapusnya akan mengosongkan riwayat itu. Nonaktifkan ruangan ini untuk mengarsipkannya.`
+      );
+    }
+
+    return tx.facilityRoom.delete({ where: { id } });
+  });
 }
 
 // ==================== SUMMARY SERVICE ====================
