@@ -279,7 +279,7 @@ describe('SDLC agent workflows', () => {
     // The guard records a revocation without reading the issue back, so the
     // dispatch is gated on a fresh read: a closed issue, or a gap someone else
     // already filled, is not dispatched to the agent.
-    expect(runs).toContain('repos/$REPO/issues/$N');
+    expect(runs).toContain('.github/scripts/triage-dispatch-needed.sh');
     for (const step of allSteps(guard)) {
       if (!(step.run ?? '').includes('gh workflow run')) continue;
       expect(step.if, 'dispatch must wait for the state re-check').toContain(

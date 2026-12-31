@@ -92,32 +92,20 @@ jobs:
           REPO: ${{ github.repository }}
           REVOKED: ${{ steps.guard.outputs.revoked }}
           CONFLICT: ${{ steps.guard.outputs.type_conflict }}
+          DECLINED: ${{ github.event.label.name }}
         run: |
           N=$(jq -r '.issue.number // empty' "$GITHUB_EVENT_PATH")
-          if [ -z "$N" ]; then
-            echo "go=0" >> "$GITHUB_OUTPUT"
-            exit 0
-          fi
-          if ! snap=$(gh api "repos/$REPO/issues/$N" --jq '[.state, ([.labels[].name] | join(","))] | @tsv'); then
+          [ -n "$N" ] || { echo "go=0" >> "$GITHUB_OUTPUT"; exit 0; }
+          out="$RUNNER_TEMP/triage-needed.txt"
+          if sh .github/scripts/triage-dispatch-needed.sh "$N" "$REVOKED" "$CONFLICT" "$DECLINED" > "$out"; then
+            cat "$out"
+          else
+            cat "$out" || true
             echo "::warning::could not read #$N; not dispatching triage."
             echo "go=0" >> "$GITHUB_OUTPUT"
             exit 0
           fi
-          state=${snap%%$'\t'*}
-          labels=${snap#*$'\t'}
-          types=$(printf '%s' "$labels" | tr ',' '\n' | grep -cE '^(bug|enhancement|documentation|refactor|chore|security)$' || true)
-          prio=$(printf '%s' "$labels" | tr ',' '\n' | grep -c '^priority:' || true)
-          go=0
-          if [ "$state" != open ]; then
-            echo "#$N is '$state'; nothing to dispatch."
-          elif [ "$REVOKED" = 1 ] && { [ "$types" -eq 0 ] || [ "$prio" -eq 0 ]; }; then
-            go=1
-          elif [ "$CONFLICT" = 1 ] && [ "$types" -gt 1 ]; then
-            go=1
-          else
-            echo "#$N no longer needs a relabel or a type reconciliation."
-          fi
-          echo "go=$go" >> "$GITHUB_OUTPUT"
+          grep '^go=' "$out" >> "$GITHUB_OUTPUT" || echo "go=0" >> "$GITHUB_OUTPUT"
 
       - name: Dispatch triage to relabel an issue left without a type or priority
         if: github.event_name == 'issues' && steps.guard.outputs.revoked == '1' && steps.still.outputs.go == '1'
