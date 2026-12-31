@@ -68,70 +68,70 @@ test.describe("Beranda wali — angka dari API, bukan karangan (#869)", () => {
 });
 
 /**
- * The upload dialog offers the balance the API will accept (#1188).
+ * The bill card and the upload dialog offer the balance the API will accept
+ * (#1188).
  *
- * A bill that carries sen can only be settled by its rounded amount, and the
- * dialog used to prefill `amount - paidAmount` with the sen still on it — a
- * figure `submitPaymentProof` rejects as larger than the balance. The amount
- * the dialog offers must be the rounded balance, the same figure the bill card
- * shows as "Sisa".
+ * A bill that carries sen can only be settled by its rounded amount. The
+ * dialog prefilled the raw balance (`amount - paidAmount`), which
+ * `submitPaymentProof` rejects as larger than the balance, while the card
+ * printed the sen the parent cannot pay. The bill is served by the test, so
+ * the sen are always there rather than depending on what the seed contains.
  */
 test.describe("Tagihan wali — nominal bukti bayar = sisa yang dibulatkan", () => {
-  test("dialog mengisi nominal dengan sisa tagihan yang dibulatkan", async ({
+  const SEN_BILL = {
+    id: "11111111-1111-4111-8111-111111111111",
+    invoiceNumber: "INV-SEN-0001",
+    amount: 41_666.63,
+    paidAmount: 0,
+    roundingAdjustment: 0,
+    dueDate: new Date("2026-12-20T00:00:00.000Z").toISOString(),
+    status: "PENDING",
+    paymentType: { id: "t-1", name: "SPP Bulanan", code: "SPP" },
+    payments: [],
+    createdAt: new Date("2026-12-01T00:00:00.000Z").toISOString(),
+  };
+
+  test("kartu dan dialog memakai sisa tagihan yang dibulatkan", async ({
     page,
   }) => {
     test.setTimeout(60_000);
     const parent = await apiLogin(SEED_USERS.parent);
-    const children = await apiRequest<{ data: Array<{ id: string }> }>(
-      parent,
-      "GET",
-      "/parent/children",
-    );
-    const finance = await apiRequest<{
-      data: {
-        invoices: Array<{
-          id: string;
-          invoiceNumber: string;
-          amount: number;
-          paidAmount: number;
-          roundingAdjustment?: number;
-          status: string;
-        }>;
-      };
-    }>(parent, "GET", `/parent/children/${children.data[0].id}/finance`);
 
-    const unpaid = finance.data.invoices.find(
-      (invoice) => invoice.status === "PENDING" || invoice.status === "PARTIAL",
+    await page.route("**/parent/children/*/finance*", (route) =>
+      route.fulfill({
+        status: 200,
+        contentType: "application/json",
+        body: JSON.stringify({
+          success: true,
+          data: {
+            invoices: [SEN_BILL],
+            summary: {
+              totalInvoices: 1,
+              totalAmount: 41_666.63,
+              totalPaid: 0,
+              totalOutstanding: 41_667,
+              pendingCount: 1,
+              overdueCount: 0,
+            },
+          },
+        }),
+      }),
     );
-    expect(unpaid, "the seed leaves at least one unpaid bill").toBeTruthy();
-
-    const balance =
-      Number(unpaid!.amount) -
-      Number(unpaid!.paidAmount) -
-      Number(unpaid!.roundingAdjustment ?? 0);
-    const payable = Math.round(balance);
 
     await injectSession(page, parent);
     await gotoAuthedPage(page, "/parent/finance", "Keuangan");
 
     const card = page
-      .getByText(unpaid!.invoiceNumber)
-      .locator("xpath=ancestor::div[contains(@class,'rounded')][1]");
+      .locator('[data-slot="card"]')
+      .filter({ hasText: SEN_BILL.invoiceNumber });
     await expect(card).toBeVisible();
-    await expect(
-      card.getByText(
-        new Intl.NumberFormat("id-ID", {
-          style: "currency",
-          currency: "IDR",
-          minimumFractionDigits: 0,
-        }).format(payable),
-      ),
-    ).toBeVisible();
+    // Rp 41.667, the whole-rupiah figure the API settles the bill by.
+    await expect(card.getByText("Sisa: Rp 41.667")).toBeVisible();
 
     await card.getByRole("button", { name: /Upload/ }).click();
 
     const dialog = page.getByRole("dialog");
     await expect(dialog).toBeVisible();
-    await expect(dialog.locator("#proof-amount")).toHaveValue(String(payable));
+    await expect(dialog.locator("#proof-amount")).toHaveValue("41667");
   });
 });

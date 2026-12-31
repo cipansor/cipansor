@@ -615,9 +615,16 @@ export default function FinancePage() {
                                   <p className="text-sm text-yellow-600">
                                     Sisa:{" "}
                                     {formatCurrency(
-                                      Number(invoice.amount) -
-                                        Number(invoice.paidAmount) -
-                                        Number(invoice.roundingAdjustment ?? 0),
+                                      // The figure the parent must pay: a bill
+                                      // carrying sen is settled in whole rupiah,
+                                      // and the upload dialog offers the same.
+                                      Math.round(
+                                        Number(invoice.amount) -
+                                          Number(invoice.paidAmount) -
+                                          Number(
+                                            invoice.roundingAdjustment ?? 0,
+                                          ),
+                                      ),
                                     )}
                                   </p>
                                 )}
