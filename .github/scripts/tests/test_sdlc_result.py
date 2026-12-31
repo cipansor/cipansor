@@ -180,6 +180,87 @@ class ApplyTest(unittest.TestCase):
             )
 
 
+class LinkedIssueTest(unittest.TestCase):
+    """Koreksi prioritas pada issue tertaut, bukan pada PR yang ditinjau."""
+
+    def _api(self, body="Fixes #17\nRefs #18"):
+        return Recorder(routes={"/repos/cipansor/cipansor/pulls/42": {"body": body}})
+
+    def test_only_closing_issues_are_linked(self):
+        api = self._api()
+        self.assertEqual(sdlc.linked_issues(api, "cipansor/cipansor", 42), {17})
+
+    def test_priority_label_goes_to_the_linked_issue(self):
+        api = self._api()
+        done = sdlc.apply_result(
+            api,
+            "cipansor/cipansor",
+            42,
+            None,
+            {"lain": [{"sasaran": "issue", "nomor": 17, "label": {"tambah": ["priority:high"]}}]},
+        )
+        self.assertIn(("POST", "/repos/cipansor/cipansor/issues/17/labels", {"labels": ["priority:high"]}), api.writes())
+        self.assertIn("label +priority:high pada #17", done)
+
+    def test_unlinked_issue_is_refused_before_any_write(self):
+        api = self._api()
+        with self.assertRaises(SystemExit):
+            sdlc.apply_result(
+                api,
+                "cipansor/cipansor",
+                42,
+                None,
+                {
+                    "body": "deskripsi baru",
+                    "lain": [{"sasaran": "issue", "nomor": 18, "label": {"tambah": ["priority:high"]}}],
+                },
+            )
+        self.assertEqual(api.writes(), [], "nothing may be written when the check fails")
+
+    def test_only_priority_labels_are_allowed(self):
+        with self.assertRaises(SystemExit):
+            sdlc.validate_result(
+                {"lain": [{"sasaran": "issue", "nomor": 17, "label": {"tambah": ["bug"]}}]}
+            )
+
+    def test_other_targets_are_refused(self):
+        with self.assertRaises(SystemExit):
+            sdlc.validate_result(
+                {"lain": [{"sasaran": "pull", "nomor": 17, "label": {"tambah": ["priority:high"]}}]}
+            )
+
+
+class PreflightTest(unittest.TestCase):
+    def test_review_aborts_before_the_body_when_the_commit_is_unknown(self):
+        class Failing(Recorder):
+            def __call__(self, method, path, body=None):
+                if path.startswith("/repos/cipansor/cipansor/commits/"):
+                    raise SystemExit("404")
+                return super().__call__(method, path, body)
+
+        api = Failing()
+        with self.assertRaises(SystemExit):
+            sdlc.apply_result(
+                api,
+                "cipansor/cipansor",
+                42,
+                "deadbeef",
+                {"body": "deskripsi", "tinjauan": {"putusan": "COMMENT", "badan": "x"}},
+            )
+        self.assertEqual(api.writes(), [])
+
+    def test_the_commit_that_was_reviewed_is_checked(self):
+        api = Recorder()
+        sdlc.apply_result(
+            api,
+            "cipansor/cipansor",
+            42,
+            "deadbeef",
+            {"tinjauan": {"putusan": "COMMENT", "badan": "x"}},
+        )
+        self.assertIn(("GET", "/repos/cipansor/cipansor/commits/deadbeef", None), api.calls)
+
+
 class RunTaskTest(unittest.TestCase):
     def _payload(self):
         return {

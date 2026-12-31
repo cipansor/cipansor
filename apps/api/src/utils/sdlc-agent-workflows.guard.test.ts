@@ -207,6 +207,7 @@ describe('SDLC agent workflows', () => {
     expect(source).toContain('RESULT_MARKER = "<!-- sdlc:hasil-json -->"');
     expect(source).toContain('def take_secrets()');
     expect(source).toContain('def apply_result(');
+    expect(source).toContain('def preflight(');
     for (const name of ['agent-triage.yml', 'agent-gate.yml']) {
       const step = allSteps(workflow(name)).find((s) => (s.run ?? '').includes('sdlc-agent.py'));
       expect(step?.env?.SDLC_RESULT, `${name} must name the result file`).toContain(

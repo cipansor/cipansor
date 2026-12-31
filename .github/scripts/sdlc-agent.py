@@ -46,7 +46,13 @@ TASK_SKILLS = {
 # sendiri, jadi tidak ada tebakan: sebuah prompt yang belum diperbarui tetap
 # berjalan dengan mode lama.
 RESULT_MARKER = "<!-- sdlc:hasil-json -->"
-RESULT_KEYS = {"komentar", "label", "body", "reaksi", "tutup", "tinjauan"}
+RESULT_KEYS = {"komentar", "label", "body", "reaksi", "tutup", "tinjauan", "lain"}
+# Label yang boleh disentuh pada issue tertaut: hanya prioritas. Tipe issue
+# adalah wilayah triase, bukan gerbang.
+LINKED_LABEL_RE = re.compile(r"^priority:[a-z]+$")
+# Kata penutup yang dipakai `Issue label sync` untuk menghitung langit-langit
+# prioritas PR: hanya `Fixes/Closes/Resolves #n` yang menutup issue.
+CLOSING_RE = re.compile(r"(?i)\b(?:close[sd]?|fix(?:e[sd])?|resolve[sd]?)\b\s*:?\s*#(\d+)")
 REVIEW_EVENTS = {"APPROVE", "REQUEST_CHANGES", "COMMENT"}
 REACTIONS = {"+1", "-1", "laugh", "confused", "heart", "hooray", "rocket", "eyes"}
 LABEL_RE = re.compile(r"^[a-z0-9][a-z0-9:._-]{0,49}$")
@@ -91,7 +97,11 @@ def target_of(payload: dict) -> tuple[str, int | str | None, str | None]:
         or (payload.get("issue") or {}).get("number")
         or env("SDLC_TARGET_NUMBER")
     )
-    head_sha = (pull_request.get("head") or {}).get("sha")
+    # SHA yang DITINJAU menang atas kepala PR di event: gerbang memaku commit
+    # sebelum agen jalan, dan review harus mendarat di commit yang dibaca agen,
+    # bukan di kepala yang mungkin sudah bergerak (atau tidak ada sama sekali
+    # pada dispatch `workflow_run`/manual).
+    head_sha = env("SDLC_TARGET_SHA") or (pull_request.get("head") or {}).get("sha")
     return repo, number, head_sha
 
 
@@ -265,6 +275,43 @@ def validate_result(result: object) -> dict:
             raise SystemExit("hasil.tutup: harus true atau false")
         out["tutup"] = tutup
 
+    lain = result.get("lain")
+    if lain is not None:
+        if not isinstance(lain, list) or len(lain) > 5:
+            raise SystemExit("hasil.lain: daftar maksimal 5")
+        cleaned = []
+        for entry in lain:
+            if not isinstance(entry, dict) or set(entry) - {"sasaran", "nomor", "label"}:
+                raise SystemExit("hasil.lain: kunci hanya sasaran, nomor, label")
+            if entry.get("sasaran") != "issue":
+                raise SystemExit("hasil.lain.sasaran: hanya 'issue'")
+            nomor = entry.get("nomor")
+            if not isinstance(nomor, int) or isinstance(nomor, bool) or nomor <= 0:
+                raise SystemExit("hasil.lain.nomor: nomor issue yang sah")
+            label = entry.get("label")
+            if not isinstance(label, dict) or set(label) - {"tambah", "hapus"}:
+                raise SystemExit("hasil.lain.label: kunci hanya tambah dan hapus")
+            for key in ("tambah", "hapus"):
+                names = label.get(key) or []
+                if not isinstance(names, list) or len(names) > 3:
+                    raise SystemExit(f"hasil.lain.label.{key}: daftar maksimal 3")
+                for name in names:
+                    if not isinstance(name, str) or not LINKED_LABEL_RE.match(name):
+                        raise SystemExit(
+                            f"hasil.lain.label.{key}: hanya label prioritas ({name!r})"
+                        )
+            cleaned.append(
+                {
+                    "sasaran": "issue",
+                    "nomor": nomor,
+                    "label": {
+                        "tambah": list(label.get("tambah") or []),
+                        "hapus": list(label.get("hapus") or []),
+                    },
+                }
+            )
+        out["lain"] = cleaned
+
     tinjauan = result.get("tinjauan")
     if tinjauan is not None:
         if not isinstance(tinjauan, dict) or set(tinjauan) - {"putusan", "badan"}:
@@ -295,8 +342,39 @@ def find_bot_comment(api, repo: str, number, marker: str) -> int | None:
     return None
 
 
+def linked_issues(api, repo: str, number) -> set[int]:
+    """Issue yang benar-benar ditutup PR ini (`Fixes/Closes/Resolves #n`).
+
+    Aturan yang sama dengan `Issue label sync`; `Refs #n` tidak menutup apa pun,
+    jadi label prioritas tidak boleh dikirim ke sana.
+    """
+    pull = api("GET", f"/repos/{repo}/pulls/{number}") or {}
+    return {int(found) for found in CLOSING_RE.findall(pull.get("body") or "")}
+
+
+def preflight(api, repo: str, number, sha: str | None, result: dict) -> None:
+    """Semua yang bisa gagal diperiksa SEBELUM tulisan pertama.
+
+    Tanpa ini, review yang gagal karena SHA tidak diketahui terjadi setelah
+    body, label, dan reaksi sudah terkirim — PR berubah tanpa review.
+    """
+    if result.get("tinjauan"):
+        if not sha:
+            raise SystemExit("hasil.tinjauan: SHA yang ditinjau tidak diketahui")
+        api("GET", f"/repos/{repo}/commits/{sha}")
+    if result.get("lain"):
+        allowed = linked_issues(api, repo, number)
+        for entry in result["lain"]:
+            if entry["nomor"] not in allowed:
+                raise SystemExit(
+                    f"hasil.lain: #{entry['nomor']} bukan issue yang ditutup "
+                    f"#{number} (hanya Fixes/Closes/Resolves #n)"
+                )
+
+
 def apply_result(api, repo: str, number, sha: str | None, result: dict) -> list[str]:
     """Kirim hasil agen ke GitHub. Satu-satunya tempat yang menulis."""
+    preflight(api, repo, number, sha, result)
     done: list[str] = []
     base = f"/repos/{repo}/issues/{number}"
 
@@ -330,10 +408,17 @@ def apply_result(api, repo: str, number, sha: str | None, result: dict) -> list[
         api("PATCH", base, {"state": "closed"})
         done.append("issue ditutup")
 
+    for entry in result.get("lain") or []:
+        linked_base = f"/repos/{repo}/issues/{entry['nomor']}"
+        for name in entry["label"].get("tambah", []):
+            api("POST", f"{linked_base}/labels", {"labels": [name]})
+            done.append(f"label +{name} pada #{entry['nomor']}")
+        for name in entry["label"].get("hapus", []):
+            api("DELETE", f"{linked_base}/labels/{urllib.parse.quote(name)}")
+            done.append(f"label -{name} pada #{entry['nomor']}")
+
     tinjauan = result.get("tinjauan")
     if tinjauan:
-        if not sha:
-            raise SystemExit("hasil.tinjauan: SHA yang ditinjau tidak diketahui")
         api(
             "POST",
             f"/repos/{repo}/pulls/{number}/reviews",

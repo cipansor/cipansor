@@ -115,6 +115,36 @@ class TargetTest(unittest.TestCase):
             self.assertEqual(sdlc.target_block({}), "")
 
 
+class TargetShaTest(unittest.TestCase):
+    def test_reviewed_sha_wins_over_the_event_head(self):
+        # `workflow_run`/manual dispatch carries no `pull_request`, and a
+        # request can resolve a newer head than the event: the pinned commit
+        # is the one the agent read, so it is the one the review must use.
+        payload = {"repository": {"full_name": "cipansor/cipansor"}, "issue": {"number": 42}}
+        with umock.patch.dict(os.environ, {"SDLC_TARGET_SHA": "deadbeef"}, clear=True):
+            repo, number, sha = sdlc.target_of(payload)
+        self.assertEqual((repo, number, sha), ("cipansor/cipansor", 42, "deadbeef"))
+
+    def test_event_head_is_the_fallback(self):
+        payload = {
+            "repository": {"full_name": "cipansor/cipansor"},
+            "pull_request": {"number": 42, "head": {"sha": "abc123"}},
+        }
+        with umock.patch.dict(os.environ, {}, clear=True):
+            self.assertEqual(sdlc.target_of(payload)[2], "abc123")
+
+    def test_pinned_sha_is_shown_to_the_agent(self):
+        payload = {"repository": {"full_name": "cipansor/cipansor"}, "issue": {"number": 42}}
+        with umock.patch.dict(
+            os.environ,
+            {"SDLC_TARGET_SHA": "deadbeef", "SDLC_TASK": "gerbang"},
+            clear=True,
+        ):
+            block = sdlc.target_block(payload, "/tmp/hasil.json")
+        self.assertIn("- sha_ditinjau: deadbeef", block)
+        self.assertIn("- hasil: /tmp/hasil.json", block)
+
+
 class RunAgentTest(unittest.TestCase):
     def test_llm_key_is_gone_before_the_agent_runs(self):
         # The agent's terminal inherits this process's environment, and issue

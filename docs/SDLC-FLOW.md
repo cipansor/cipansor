@@ -872,7 +872,11 @@ membuat runner menjalankan agen **tanpa** `GH_TOKEN`/`GITHUB_BOT_TOKEN` dan
 tanpa kunci LLM: agen menulis satu berkas JSON di `SDLC_RESULT` (`reaksi`,
 `label`, `komentar`, `body`, `tutup`, `tinjauan`), runner memvalidasi lalu
 mengirimkannya dengan akun `cipansor-bot`. Review selalu dikaitkan ke
-`- sha_ditinjau:`, jadi review tidak bisa nyasar ke commit lain. Prompt tanpa
+`- sha_ditinjau:` — commit yang dipaku gerbang dan dibaca agen, bukan kepala PR
+di event (yang bisa lebih tua, atau tidak ada sama sekali pada `workflow_run`
+dan dispatch manual). Sebelum satu tulisan pun, runner memeriksa commit itu ada
+dan, untuk `lain` (koreksi prioritas issue tertaut), bahwa issue yang disebut
+benar-benar ditutup PR ini (`Fixes/Closes/Resolves #n`). Prompt tanpa
 penanda tetap memakai mode lama (agen memegang tokennya sendiri), sehingga
 perubahan prompt di `cipansor/cipansor-bot` dan runner di sini bisa merge dalam
 urutan apa pun. Sebelum men-dispatch, status
