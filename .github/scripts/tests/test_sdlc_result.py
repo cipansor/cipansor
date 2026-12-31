@@ -374,18 +374,36 @@ class RunTaskTest(unittest.TestCase):
             "sender": {"login": "analisaperlengkapan"},
         }
 
-    def test_legacy_prompt_keeps_the_token_and_posts_nothing(self):
+    def test_a_prompt_without_the_marker_still_runs_without_the_token(self):
+        # The prompt may still be the old one in cipansor/cipansor-bot, but the
+        # token must not come back: the runner adds the result contract itself.
         seen = {}
+        applied = {}
+
+        def fake_run(prompt):
+            seen.update(os.environ)
+            seen["prompt"] = prompt
+            with open(seen["SDLC_RESULT"], "w", encoding="utf-8") as handle:
+                json.dump({"komentar": {"badan": "jawaban", "penanda": "sdlc:triase"}}, handle)
+
+        def fake_apply(api, repo, number, sha, result):
+            applied.update(repo=repo, number=number, result=result)
+            return ["komentar dibuat"]
+
         with tempfile.TemporaryDirectory() as tmp, umock.patch.dict(
             os.environ,
             {"SDLC_TASK": "triase", "GH_TOKEN": "ghs_bot", "LLM_API_KEY": "k", "SDLC_RESULT": f"{tmp}/h.json"},
             clear=True,
         ):
-            with umock.patch.object(sdlc, "run_agent", lambda prompt: seen.update(os.environ)), umock.patch.object(
-                sdlc, "apply_result", lambda *a: self.fail("mode lama tidak mengirim hasil")
-            ):
+            with umock.patch.object(sdlc, "run_agent", fake_run), umock.patch.object(
+                sdlc, "apply_result", fake_apply
+            ), umock.patch.object(sdlc, "github_api", lambda token: ("api", token)):
                 sdlc.run_task("triase", self._payload(), "prompt lama")
-        self.assertEqual(seen.get("GH_TOKEN"), "ghs_bot")
+
+        self.assertNotIn("GH_TOKEN", seen)
+        self.assertIn("## Hasil", seen["prompt"])
+        self.assertIn("- tanpa_token: ya", seen["prompt"])
+        self.assertEqual(applied["result"]["komentar"]["badan"], "jawaban")
 
     def test_result_prompt_removes_the_token_and_applies_the_file(self):
         seen = {}

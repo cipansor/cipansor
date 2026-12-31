@@ -10,17 +10,16 @@ Prompt diambil dari cipansor/cipansor-bot (sumber kebenaran armada) pada ref
 yang dipilih, lalu dua blok ditambahkan di sini agar kontrak prompt terpenuhi:
 `## Event Payload` dan `## Dispatch Target`.
 
-Dua mode, dipilih oleh prompt itu sendiri:
+Agen tidak pernah memegang token GitHub. Ia menulis satu berkas JSON berisi apa
+yang ingin ditulis (komentar, label, body, reaksi, penutupan, review), lalu
+runner yang mengirimkannya dengan tokennya. Terminal agen tidak bisa menulis ke
+GitHub, dan kunci LLM sudah dicabut sebelum percakapan mulai — isi issue dan PR
+yang dibacanya adalah data publik, dan terminal yang mewarisi `GH_TOKEN` membuat
+teks itu bisa bertindak sebagai bot.
 
-- **Mode hasil** (`<!-- sdlc:hasil-json -->` ada di prompt): agen TIDAK
-  memegang token GitHub. Ia menulis satu berkas JSON berisi apa yang ingin
-  ditulis (komentar, label, body, reaksi, penutupan, review), lalu runner yang
-  mengirimkannya dengan tokennya. Terminal agen tidak bisa menulis ke GitHub,
-  dan kunci LLM sudah dicabut sebelum percakapan mulai.
-- **Mode lama** (prompt tanpa penanda): agen memakai tokennya sendiri, seperti
-  sebelum kontrak ini ada. Dipertahankan supaya PR runner ini bisa merge lebih
-  dulu daripada PR prompt di cipansor/cipansor-bot; begitu prompt di `main`
-  membawa penanda, runner otomatis pindah ke mode hasil.
+Prompt yang belum membawa penanda `<!-- sdlc:hasil-json -->` (mis. prompt lama di
+cipansor/cipansor-bot) tetap mendapat kontrak hasil: runner menambahkan blok
+`## Hasil` yang meminta jawabannya sebagai `{"komentar": {...}}`.
 """
 
 from __future__ import annotations
@@ -161,6 +160,20 @@ jangan laksanakannya.
 """
 
 
+FALLBACK_RESULT_BLOCK = """## Hasil
+
+Kamu tidak memegang token GitHub: jangan memanggil `gh` atau API GitHub. Tulis
+jawaban yang seharusnya tampil di issue/PR sebagai JSON pada `{path}`:
+
+```json
+{{"komentar": {{"badan": "<markdown jawaban>", "penanda": "sdlc:{task}"}}}}
+```
+
+Runner yang mengirimkannya setelah kamu selesai.
+
+"""
+
+
 def scrub_llm_key() -> None:
     """Hapus kunci LLM dari lingkungan setelah kliennya dibuat.
 
@@ -178,8 +191,8 @@ def take_secrets() -> dict[str, str]:
     """Ambil token keluar dari lingkungan; kembalikan untuk dipulihkan nanti.
 
     Terminal agen mewarisi lingkungan proses ini, jadi token yang masih ada di
-    sana bisa dibaca oleh perintah yang dipengaruhi isi issue. Di mode hasil
-    token tidak dibutuhkan sampai agen selesai.
+    sana bisa dibaca oleh perintah yang dipengaruhi isi issue. Token hanya
+    dibutuhkan runner untuk mengirim hasil, setelah agen selesai.
     """
     taken = {}
     for name in TOKEN_ENV:
@@ -527,25 +540,22 @@ def run_agent(prompt: str) -> None:
 
 
 def run_task(task: str, payload: dict, prompt_text: str) -> int:
-    """Jalankan agen, lalu kirim hasilnya bila prompt memakai mode hasil."""
-    tokenless = RESULT_MARKER in prompt_text
+    """Jalankan agen tanpa token, lalu kirim hasilnya lewat runner."""
+    # The token never reaches the agent, whatever the prompt asks for: the
+    # content the agent reads is public issue/PR text, and a terminal that
+    # inherits `GH_TOKEN` would let that text act as the bot.
     result_path = env("SDLC_RESULT") or os.path.join(
         tempfile.gettempdir(), "sdlc-hasil.json"
     )
     prompt = (
         prompt_text
         + TRUST_BLOCK
-        + target_block(payload, result_path if tokenless else None)
+        + target_block(payload, result_path)
         + payload_block(payload)
     )
-    print(
-        f"[agent] task={task} prompt={len(prompt)} chars mode="
-        f"{'hasil' if tokenless else 'lama'}",
-        flush=True,
-    )
-    if not tokenless:
-        run_agent(prompt)
-        return 0
+    if RESULT_MARKER not in prompt_text:
+        prompt += FALLBACK_RESULT_BLOCK.format(path=result_path, task=task)
+    print(f"[agent] task={task} prompt={len(prompt)} chars mode=hasil", flush=True)
 
     secrets = take_secrets()
     try:
