@@ -1,4 +1,4 @@
-"""Uji kontrak hasil agen: validasi, pengiriman, dan mode tokenless.
+"""Uji kontrak hasil agen: validasi, pengiriman, dan jalur tanpa token.
 
 Di mode hasil, agen tidak memegang token GitHub; ia menulis satu berkas JSON dan
 runner yang mengirimkannya. Kesalahan di sini berarti triase/tinjauan tidak

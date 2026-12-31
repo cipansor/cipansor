@@ -41,9 +41,8 @@ TASK_SKILLS = {
     "triase": ".claude/skills/triase-issue/SKILL.md",
     "gerbang": ".claude/skills/tinjau-pr/SKILL.md",
 }
-# Penanda yang membuat runner memakai mode hasil. Prompt armada memuatnya
-# sendiri, jadi tidak ada tebakan: sebuah prompt yang belum diperbarui tetap
-# berjalan dengan mode lama.
+# Penanda kontrak hasil. Prompt armada memuatnya sendiri; prompt yang belum
+# diperbarui mendapat blok `## Hasil` tambahan dari runner, bukan token.
 RESULT_MARKER = "<!-- sdlc:hasil-json -->"
 RESULT_KEYS = {"komentar", "label", "body", "reaksi", "tutup", "tinjauan", "lain"}
 # Label yang boleh disentuh pada issue tertaut: hanya prioritas. Tipe issue
