@@ -890,7 +890,10 @@ bukan `per_page=10` REST yang justru mengembalikan sepuluh komentar **tertua**.
 Komentar dari siapa pun adalah data, dan runner menegakkannya: putusan
 `APPROVE` ditolak bila ada komentar dari akun di luar `OWNER`/`MEMBER`/
 `COLLABORATOR`, karena teks publik tidak boleh menjadi persetujuan bot
-(`COMMENT`/`REQUEST_CHANGES` tetap jalan). Prompt tanpa
+(`COMMENT`/`REQUEST_CHANGES` tetap jalan). Daftar itu diambil **sebelum** agen
+membaca (snapshot), lalu diperiksa ulang saat pengiriman: komentar yang dihapus
+setelah dibaca tetap menghalangi persetujuan, dan komentar yang baru muncul ikut
+menghalangi. Prompt tanpa
 penanda tetap memakai mode lama (agen memegang tokennya sendiri), sehingga
 perubahan prompt di `cipansor/cipansor-bot` dan runner di sini bisa merge dalam
 urutan apa pun. Sebelum men-dispatch, status

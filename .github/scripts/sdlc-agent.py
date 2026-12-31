@@ -440,7 +440,9 @@ def linked_issues(api, repo: str, number) -> set[int]:
     return {int(found) for found in CLOSING_RE.findall(pull.get("body") or "")}
 
 
-def preflight(api, repo: str, number, sha: str | None, result: dict) -> None:
+def preflight(
+    api, repo: str, number, sha: str | None, result: dict, strangers=()
+) -> None:
     """Semua yang bisa gagal diperiksa SEBELUM tulisan pertama.
 
     Tanpa ini, review yang gagal karena SHA tidak diketahui terjadi setelah
@@ -448,11 +450,15 @@ def preflight(api, repo: str, number, sha: str | None, result: dict) -> None:
     """
     tinjauan = result.get("tinjauan") or {}
     if tinjauan.get("putusan") == "APPROVE":
-        strangers = untrusted_voices(api, repo, number)
-        if strangers:
+        # `strangers` is the snapshot the agent actually read: a comment deleted
+        # between the read and this check is gone from the API but still in the
+        # prompt, so the live check alone would let it decide an approval. The
+        # live check stays for comments added since.
+        seen = sorted(set(strangers) | set(untrusted_voices(api, repo, number)))
+        if seen:
             raise SystemExit(
                 "hasil.tinjauan: APPROVE ditolak karena ada komentar dari pihak di "
-                f"luar kolaborator ({', '.join(strangers)}); teks publik tidak boleh "
+                f"luar kolaborator ({', '.join(seen)}); teks publik tidak boleh "
                 "mengubah putusan menjadi persetujuan. Pakai COMMENT."
             )
     if result.get("tinjauan"):
@@ -482,9 +488,11 @@ def preflight(api, repo: str, number, sha: str | None, result: dict) -> None:
                 )
 
 
-def apply_result(api, repo: str, number, sha: str | None, result: dict) -> list[str]:
+def apply_result(
+    api, repo: str, number, sha: str | None, result: dict, strangers=()
+) -> list[str]:
     """Kirim hasil agen ke GitHub. Satu-satunya tempat yang menulis."""
-    preflight(api, repo, number, sha, result)
+    preflight(api, repo, number, sha, result, strangers)
     done: list[str] = []
     base = f"/repos/{repo}/issues/{number}"
 
@@ -620,18 +628,22 @@ def last_comments(api, repo: str, number, count: int = 10) -> list[dict]:
     ]
 
 
-def untrusted_voices(api, repo: str, number) -> list[str]:
+def untrusted_voices_of(comments) -> list[str]:
     """Penulis komentar di luar kolaborator: teks mereka tidak boleh menyetujui."""
     return sorted(
         {
             comment["login"]
-            for comment in last_comments(api, repo, number)
+            for comment in comments
             if comment["login"] and comment["association"] not in TRUSTED_ASSOCIATIONS
         }
     )
 
 
-def context_block(api, repo: str, number) -> str:
+def untrusted_voices(api, repo: str, number) -> list[str]:
+    return untrusted_voices_of(last_comments(api, repo, number))
+
+
+def context_block(api, repo: str, number, comments=None) -> str:
     """Isi issue untuk dispatch yang payload-nya tidak membawa body.
 
     `workflow_dispatch` dari `label-guard.yml` hanya membawa nomor dan alasan,
@@ -657,7 +669,9 @@ def context_block(api, repo: str, number) -> str:
     body = (issue.get("body") or "").strip()
     if body:
         lines += ["", "<<<", body[:3000], ">>>"]
-    for comment in last_comments(api, repo, number):
+    if comments is None:
+        comments = last_comments(api, repo, number)
+    for comment in comments:
         text = " ".join(comment["body"].split())
         lines.append(f"- @{comment['login']}: {text[:400]}")
     return ("\n".join(lines) + "\n\n")[:CONTEXT_LIMIT]
@@ -719,16 +733,22 @@ def run_task(task: str, payload: dict, prompt_text: str) -> int:
         # Fail before spending an LLM call: without a token the result could
         # never be posted.
         raise SystemExit("mode hasil: tidak ada token bot untuk mengirim hasil")
+    strangers: list[str] = []
     try:
-        if token and not (payload.get("issue") or {}).get("body"):
-            try:
-                prompt += context_block(github_api(token), repo, number)
-            except SystemExit as error:
-                print(
-                    f"[agent] konteks sasaran tidak terbaca ({error}); "
-                    "agen membacanya sendiri",
-                    flush=True,
-                )
+        try:
+            api = github_api(token)
+            comments = last_comments(api, repo, number)
+            # Snapshot of what the agent is about to read: deleting a comment
+            # later must not launder an approval out of text the agent saw.
+            strangers = untrusted_voices_of(comments)
+            if not (payload.get("issue") or {}).get("body"):
+                prompt += context_block(api, repo, number, comments)
+        except SystemExit as error:
+            print(
+                f"[agent] konteks sasaran tidak terbaca ({error}); "
+                "agen membacanya sendiri",
+                flush=True,
+            )
         run_agent(prompt)
     finally:
         restore_secrets(secrets)
@@ -736,7 +756,7 @@ def run_task(task: str, payload: dict, prompt_text: str) -> int:
     result = load_result(result_path)
     if not repo or not number:
         raise SystemExit("mode hasil: sasaran dispatch tidak diketahui")
-    done = apply_result(github_api(token), repo, number, sha, result)
+    done = apply_result(github_api(token), repo, number, sha, result, strangers)
     print(f"[agent] hasil terkirim: {', '.join(done) or 'tidak ada tulisan'}")
     return 0
 
