@@ -1,0 +1,111 @@
+# Triase issue dijalankan di runner GitHub Actions, bukan di sandbox OpenHands
+# Cloud.
+#
+# Kenapa: layanan automation Cloud berhenti setelah sandbox siap (plugin tidak
+# pernah dipasang, 0 percakapan, lalu `Timed out: Sandbox not available`), dan
+# tiap run tetap memakan kuota harian. Runner Actions adalah sandbox yang
+# dipakai jalur resmi SDK (`Conversation(workspace=cwd)`, lihat
+# docs.openhands.dev/sdk/guides/github-workflows/pr-review), repo ini publik
+# sehingga menit runner standar gratis, dan tidak ada kuota OpenHands yang
+# tersentuh.
+#
+# Prompt tetap milik cipansor/cipansor-bot (`prompts/triase.md`); runner hanya
+# menambahkan blok `## Dispatch Target` dan `## Event Payload` yang sudah
+# menjadi kontrak prompt itu, plus rujukan skill repo (`.claude/skills/`).
+#
+# Aturan siklus hidup sama dengan bridge Cloud yang digantikan
+# (`issue-triage-bridge.sh`, `is_maintainer_mention` dan `on_activity`):
+#   * issue baru, suntingan badan issue, dan komentar baru memicu triase;
+#   * issue tertutup tidak pernah ditriase;
+#   * `ready` dan `in-progress` menutup episode triase — komentar dan suntingan
+#     berikutnya tidak membukanya lagi (#1083);
+#   * satu-satunya jalan masuk kembali adalah mention `@cipansor-bot` oleh
+#     OWNER, MEMBER, atau COLLABORATOR di komentar yang memicu run ini;
+#   * `blocked` sengaja tidak menutup episode: itu keadaan yang dipasang orang,
+#     bukan akhir triase (keputusan pemilik 2026-11-13);
+#   * akun armada sendiri tidak pernah memicu triase ulang (anti-loop).
+#
+# `cancel-in-progress: false` menggantikan BURST_WINDOW bridge lama: rentetan
+# komentar tidak lagi dibatalkan di tengah, melainkan mengantre, sehingga satu
+# issue menyusut jadi paling banyak satu run lanjutan. Kuncinya dipasang di
+# job, bukan di workflow: konkurensi tingkat workflow dihitung sebelum syarat
+# job, sehingga komentar yang nantinya dilewati tetap bisa menggantikan
+# permintaan maintainer yang sedang menunggu.
+name: SDLC agent · triase
+
+on:
+  issues:
+    types: [opened, edited]
+  issue_comment:
+    types: [created]
+  workflow_dispatch:
+    inputs:
+      issue:
+        description: Nomor issue yang ditriase
+        required: true
+        type: string
+      reason:
+        description: Alasan dispatch (relabel, type-conflict:<label>, …)
+        required: false
+        type: string
+
+permissions:
+  contents: read
+  issues: write
+  pull-requests: write
+
+jobs:
+  triage:
+    if: >-
+      github.event_name == 'workflow_dispatch' ||
+      (github.event.issue.pull_request == null &&
+       github.event.issue.state == 'open' &&
+       github.actor != 'cipansor-bot' &&
+       github.actor != 'github-actions[bot]' &&
+       ((!contains(github.event.issue.labels.*.name, 'ready') &&
+         !contains(github.event.issue.labels.*.name, 'in-progress')) ||
+        (github.event_name == 'issue_comment' &&
+         contains(fromJSON('["OWNER","MEMBER","COLLABORATOR"]'),
+                  github.event.comment.author_association) &&
+         contains(github.event.comment.body, '@cipansor-bot'))))
+    concurrency:
+      group: sdlc-triage-${{ github.event.issue.number || inputs.issue }}
+      cancel-in-progress: false
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          fetch-depth: 1
+          # No credential in `.git/config`: the agent's terminal must not find a
+          # second token next to the one `gh` uses.
+          persist-credentials: false
+
+      - name: Siapkan Python
+        uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5
+        with:
+          python-version: '3.12'
+
+      - name: Uji skrip agen
+        run: python3 -m unittest discover -s .github/scripts/tests -q
+
+      - name: Pasang OpenHands SDK
+        run: |
+          python -m pip install --quiet --disable-pip-version-check \
+            openhands-sdk openhands-workspace openhands-tools
+
+      - name: Triase
+        env:
+          SDLC_TASK: triase
+          SDLC_TARGET_NUMBER: ${{ inputs.issue }}
+          SDLC_REASON: ${{ inputs.reason }}
+          LLM_API_KEY: ${{ secrets.LLM_API_KEY }}
+          LLM_MODEL: ${{ vars.SDLC_LLM_MODEL }}
+          LLM_BASE_URL: ${{ vars.SDLC_LLM_BASE_URL }}
+          GITHUB_BOT_TOKEN: ${{ secrets.CIPANSOR_BOT_TOKEN }}
+          GH_TOKEN: ${{ secrets.CIPANSOR_BOT_TOKEN }}
+          # Berkas hasil agen. Di luar checkout, supaya hasil tidak pernah ikut
+          # ter-commit; prompt membacanya dari blok `## Dispatch Target`.
+          SDLC_RESULT: ${{ runner.temp }}/sdlc-hasil.json
+        run: python3 .github/scripts/sdlc-agent.py

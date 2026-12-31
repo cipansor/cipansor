@@ -2033,36 +2033,6 @@ describe('fleet contracts', () => {
     }
   });
 
-  it('publishes the fleet archive only with the API key and a non-dry run', () => {
-    const wf = read(join(WORKFLOWS, 'fleet-source-bootstrap.yml'));
-    expect(wf).toContain('id: api_key');
-    expect(wf).toContain('echo "present=false" >> "$GITHUB_OUTPUT"');
-    expect(wf).toContain('echo "present=true" >> "$GITHUB_OUTPUT"');
-    const stepStart = wf.indexOf('      - name: Push the archive');
-    expect(stepStart).toBeGreaterThan(-1);
-    const nextStep = wf.indexOf('\n      - name:', stepStart + 1);
-    const push = wf.slice(stepStart, nextStep === -1 ? undefined : nextStep);
-    const condition = push.match(/^\s*if:\s*(.+)$/m)?.[1].trim();
-    expect(condition).toBe("steps.api_key.outputs.present == 'true' && inputs.dry_run == false");
-    if (!condition) return;
-    const gate = new Function(
-      'present',
-      'dryRun',
-      `return ${condition
-        .replace('steps.api_key.outputs.present', 'present')
-        .replace('inputs.dry_run', 'dryRun')};`
-    );
-    const table: Array<[string, boolean, boolean]> = [
-      ['true', false, true],
-      ['true', true, false],
-      ['false', false, false],
-      ['false', true, false],
-    ];
-    for (const [present, dryRun, expected] of table) {
-      expect(gate(present, dryRun)).toBe(expected);
-    }
-  });
-
   it('wires the label guard, acknowledgement and basmalah into workflows', () => {
     expect(read(join(WORKFLOWS, 'label-guard.yml'))).toContain('label-guard.sh');
     expect(read(join(WORKFLOWS, 'acknowledge.yml'))).toContain('acknowledge.sh');
@@ -2085,7 +2055,6 @@ describe('fleet contracts', () => {
       'duplicate-detect.yml',
       'duplicate-sweep.yml',
       'issue-claim.yml',
-      'issue-triage-bridge.yml',
       'label-guard.yml',
       'lifecycle-cleanup.yml',
       'main-failure-bridge.yml',
@@ -2131,35 +2100,40 @@ describe('fleet contracts', () => {
     expect(read(LABEL_GUARD)).not.toContain(AI_FOOTER);
   });
 
-  it('wires the triage bridge into a workflow that fires on labels, activity and a sweep', () => {
-    const wf = read(join(WORKFLOWS, 'issue-triage-bridge.yml'));
-    expect(wf).toContain('issue-triage-bridge.sh');
-    expect(wf).toMatch(/issues:[\s\S]*types:[\s\S]*labeled/);
-    expect(wf).toMatch(/issue_comment:[\s\S]*types:\s*\[created\]/);
-    expect(wf).toMatch(/schedule:/);
-    expect(wf).toContain('--sweep');
+  it('wires triage into the Actions runner, with no Cloud sweep', () => {
+    // The Cloud bridge is gone: `agent-triage.yml` runs the agent on a runner.
+    // It answers issue activity only, and there is no schedule left to dispatch
+    // runs against the automation API.
+    const wf = read(join(WORKFLOWS, 'agent-triage.yml'));
+    const onBlock = wf.slice(wf.indexOf('\non:'), wf.indexOf('\njobs:'));
+    expect(onBlock).toMatch(/issues:[\s\S]*types:\s*\[opened, edited\]/);
+    expect(onBlock).toMatch(/issue_comment:[\s\S]*types:\s*\[created\]/);
+    expect(onBlock).not.toContain('schedule:');
+    expect(onBlock).not.toContain('labeled');
+    expect(wf).toContain('.github/scripts/sdlc-agent.py');
   });
 
-  it('calls the triage bridge from `label-guard.yml` so a revocation is relabelled (#838)', () => {
+  it('dispatches triage from `label-guard.yml` so a revocation is relabelled (#838)', () => {
     // The guard removes a protected label and applies nothing in its place, so
     // the issue can be left with no type or no priority. It cannot trigger the
-    // bridge through GitHub — the removal is made with the automatic
+    // triage workflow through GitHub — the removal is made with the automatic
     // `GITHUB_TOKEN`, and GitHub starts no workflow run for an event that token
-    // creates — so `label-guard.yml` invokes the bridge's `--relabel` mode in the
-    // same run, gated on the guard having actually removed a label.
+    // creates — so `label-guard.yml` dispatches `agent-triage.yml` in the same
+    // run, gated on the guard having actually removed a label.
     const wf = read(join(WORKFLOWS, 'label-guard.yml'));
-    expect(wf).toContain('issue-triage-bridge.sh --relabel');
+    expect(wf).toContain('gh workflow run agent-triage.yml');
+    expect(wf).toContain('-f reason=relabel');
     expect(wf).toMatch(/steps\.guard\.outputs\.revoked == '1'/);
-    expect(wf).toContain('OPENHANDS_API_KEY');
+    expect(wf).not.toContain('OPENHANDS_API_KEY');
   });
 
-  it('calls the triage bridge on a type conflict so the triage owner reconciles it (#838)', () => {
+  it('dispatches triage on a type conflict so the triage owner reconciles it (#838)', () => {
     // A person who removes the bot's type while holding another type is changing
     // the type; the guard declines the restore (two types break the sync) and
     // signals `type_conflict=1`, and the workflow dispatches the triage owner —
     // the taxonomy's owner — to revoke the wrong type.
     const wf = read(join(WORKFLOWS, 'label-guard.yml'));
-    expect(wf).toContain('issue-triage-bridge.sh --type-conflict');
+    expect(wf).toContain('-f reason="type-conflict:$L"');
     expect(wf).toMatch(/steps\.guard\.outputs\.type_conflict == '1'/);
   });
 
@@ -2193,27 +2167,23 @@ describe('fleet contracts', () => {
     expect(sh).toContain('-X DELETE');
     // The cleanup of the 153 legacy marker comments must stay reachable, or the
     // empty comments already on the issues would never be removed.
-    expect(read(join(WORKFLOWS, 'issue-triage-bridge.yml'))).toContain('--purge-markers');
+    // The workflow that ran the purge left with the Cloud fleet; the script
+    // keeps the mode so the legacy comments stay removable by hand.
+    expect(sh).toContain('--purge-markers');
   });
 
-  it('keeps the triage bridge issues-only and fires on the edited event (#1084)', () => {
-    // The bridge answers issue activity, never a pull request. It now hooks
-    // `issues.edited` and `issue_comment.created` (#1084): before, a maintainer's
-    // reply waited behind the hourly sweep's ~40-candidate queue. A PR
-    // description edit is still excluded: the review gate already reads the
-    // description, the linked issue, the diff and every comment, and the fleet's
-    // own body PATCHes (`basmalah`, `issue-label-sync`) post as
-    // `github-actions[bot]`, which the script's anti-loop guard ignores.
-    const wf = read(join(WORKFLOWS, 'issue-triage-bridge.yml'));
+  it('keeps triage issues-only and fires on the edited event (#1084)', () => {
+    // Triage answers issue activity, never a pull request. A PR description edit
+    // is still excluded: the review gate already reads the description, the
+    // linked issue, the diff and every comment, and the fleet's own body PATCHes
+    // (`basmalah`, `issue-label-sync`) post as `github-actions[bot]`, which the
+    // workflow's actor guard ignores.
+    const wf = read(join(WORKFLOWS, 'agent-triage.yml'));
     const onBlock = wf.slice(wf.indexOf('\non:'), wf.indexOf('\njobs:'));
-    expect(onBlock).toContain('labeled');
     expect(onBlock).toContain('edited');
     expect(onBlock).toContain('issue_comment');
     expect(onBlock).not.toContain('pull_request');
-    // The edited event must be routed to the script's own guard, not to a raw
-    // dispatch: `--edited` reads the sender and the lifecycle labels.
-    expect(wf).toContain('issue-triage-bridge.sh --edited');
-    expect(wf).toContain('issue-triage-bridge.sh --comment');
+    expect(wf).toContain('github.event.issue.pull_request == null');
   });
 
   it('states in docs/SDLC-FLOW.md that a PR description edit is not auto-answered', () => {
