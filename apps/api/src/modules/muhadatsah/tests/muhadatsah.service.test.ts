@@ -290,6 +290,72 @@ describe('evaluating a session', () => {
     expect(lowered).toMatchObject({ totalScore: 60, grade: 'C' });
   });
 
+  it('keeps the stored grade when the correction only touches the note', async () => {
+    // Scored under the old thresholds: 75 stored as C. Fixing the note must not
+    // re-grade it to B, which is what the new table would say.
+    prismaMock.muhadatsah.findUnique.mockImplementation(async () => ({
+      ...record({
+        status: 'COMPLETED',
+        totalScore: 75,
+        grade: 'C',
+        ...rubric(75),
+      }),
+      student: {
+        id: SANTRI_SMA.id,
+        nis: '2026001',
+        user: { name: 'A', email: 'a@x' },
+        enrollments: [],
+      },
+      partner: null,
+      evaluator: null,
+      unit: { id: SMA, name: 'SMA' },
+    }));
+
+    const saved = await muhadatsahService.evaluate(
+      'm-1',
+      { ...rubric(75), feedback: 'Catatan diperbaiki' },
+      ACTORS.musyrif
+    );
+
+    expect(saved).toMatchObject({ totalScore: 75, grade: 'C' });
+  });
+
+  it('keeps the first evaluator and scoring time when a correction is saved', async () => {
+    // An admin without a teacher profile correcting the note used to blank the
+    // evaluator and stamp the correction as the scoring time.
+    prismaMock.muhadatsah.findUnique.mockImplementation(async () => ({
+      ...record({
+        status: 'COMPLETED',
+        totalScore: 80,
+        grade: 'B',
+        evaluatorId: 't-old',
+        evaluatedAt: new Date('2026-12-01T02:00:00.000Z'),
+        ...rubric(80),
+      }),
+      student: {
+        id: SANTRI_SMA.id,
+        nis: '2026001',
+        user: { name: 'A', email: 'a@x' },
+        enrollments: [],
+      },
+      partner: null,
+      evaluator: null,
+      unit: { id: SMA, name: 'SMA' },
+    }));
+    (prismaMock as unknown as { teacher: { findFirst: () => Promise<unknown> } }).teacher = {
+      findFirst: async () => null,
+    };
+
+    const saved = (await muhadatsahService.evaluate(
+      'm-1',
+      rubric(85),
+      ACTORS.musyrif
+    )) as unknown as { evaluatorId?: string; evaluatedAt?: Date };
+
+    expect(saved.evaluatorId).toBeUndefined();
+    expect(saved.evaluatedAt).toBeUndefined();
+  });
+
   it('still refuses to score a cancelled session', async () => {
     prismaMock.muhadatsah.findUnique.mockImplementation(async () => ({
       ...record({ status: 'CANCELLED' }),

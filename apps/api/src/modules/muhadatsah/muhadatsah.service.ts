@@ -95,6 +95,9 @@ function readable(currentUser: AuthenticatedUser, unitId?: string): Prisma.Muhad
  * ACTIVE check a profile handed over from a link keeps being schedulable.
  */
 async function assertActivePartner(partnerId: string, currentUser: AuthenticatedUser) {
+  // Scope first. Answering 400 for an out-of-scope inactive santri while an
+  // unknown id answered 404 told the caller which ids outside their unit exist.
+  await assertStudentInScope(partnerId, currentUser);
   const partner = await prisma.student.findFirst({
     where: { id: partnerId, deletedAt: null },
     select: { id: true, status: true },
@@ -105,7 +108,6 @@ async function assertActivePartner(partnerId: string, currentUser: Authenticated
   if (partner.status !== STUDENT_STATUS.ACTIVE) {
     throw Errors.badRequest('Partner bukan santri aktif');
   }
-  await assertStudentInScope(partner.id, currentUser);
 }
 
 export class MuhadatsahService {
@@ -351,13 +353,28 @@ export class MuhadatsahService {
       throw Errors.conflict('Cannot evaluate a cancelled muhadatsah');
     }
 
-    const totalScore = muhadatsahTotalScore(input);
-    const grade = muhadatsahGrade(totalScore).grade;
+    // A correction that leaves the rubric untouched keeps the total and grade
+    // the session was scored with: the thresholds changed since, so re-grading
+    // a note fix would silently move a stored C to a B.
+    const scored = record.status === 'COMPLETED' && record.totalScore != null;
+    const rubricUnchanged =
+      scored &&
+      record.fluencyScore === input.fluencyScore &&
+      record.grammarScore === input.grammarScore &&
+      record.vocabularyScore === input.vocabularyScore &&
+      record.pronunciationScore === input.pronunciationScore;
+
+    const totalScore = rubricUnchanged ? record.totalScore! : muhadatsahTotalScore(input);
+    const grade =
+      rubricUnchanged && record.grade != null ? record.grade : muhadatsahGrade(totalScore).grade;
 
     // Get evaluator's teacher ID
     const teacher = await prisma.teacher.findFirst({
       where: { userId: currentUser.sub },
     });
+    // The evaluator and the scoring time belong to the first scoring; a later
+    // correction must not erase who scored it or when.
+    const firstScoring = !scored;
 
     const updated = await prisma.muhadatsah.update({
       where: { id },
@@ -371,8 +388,8 @@ export class MuhadatsahService {
         feedback: input.feedback,
         recordingUrl: input.recordingUrl,
         duration: input.duration,
-        evaluatorId: teacher?.id || null,
-        evaluatedAt: new Date(),
+        evaluatorId: firstScoring ? teacher?.id || null : undefined,
+        evaluatedAt: firstScoring ? new Date() : undefined,
         status: 'COMPLETED',
       },
     });
