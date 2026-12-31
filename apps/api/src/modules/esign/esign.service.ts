@@ -853,29 +853,44 @@ export const EsignService = {
       throw Errors.badRequest('Anda sudah memiliki kunci tanda tangan yang aktif.');
     }
 
-    const material = createKeyMaterial(passphrase);
+    // Derivasi scrypt berjalan sebelum transaksi: ia lambat, dan menahan kunci
+    // baris selama itu hanya membuat tab lain menunggu tanpa manfaat.
+    const material = await createKeyMaterial(passphrase);
     const days = approved.grantedDays ?? DEFAULT_VALIDITY_DAYS;
     const now = new Date();
 
-    await archiveActiveKey(prisma, userId);
-    const key = await prisma.userSigningKey.create({
-      data: {
-        userId,
-        algorithm: material.algorithm,
-        publicKey: material.publicKey,
-        fingerprint: material.fingerprint,
-        encryptedPrivateKey: material.encryptedPrivateKey,
-        kdfSalt: material.kdfSalt,
-        kdfParams: material.kdfParams as unknown as Prisma.InputJsonValue,
-        iv: material.iv,
-        authTag: material.authTag,
-        approvedById: approved.decidedById,
-        approvedAt: approved.decidedAt ?? now,
-        expiresAt: expiryFrom(now, days),
-      },
-    });
+    return prisma.$transaction(async (tx) => {
+      // Dua tab dapat lolos pemeriksaan di atas sebelum salah satunya menyimpan
+      // kunci. Kunci baris pengguna menyerialkan aktivasi per pengguna, lalu
+      // status dibaca ulang di dalam kunci itu: passphrase dari aktivasi kedua
+      // tidak boleh menggantikan kunci yang baru saja terbit.
+      await tx.$queryRaw`SELECT id FROM "users" WHERE id = ${userId} FOR UPDATE`;
 
-    return { id: key.id, expiresAt: key.expiresAt, state: effectiveState(key) };
+      const current = await tx.userSigningKey.findUnique({ where: { userId } });
+      if (current && !needsNewIssuance(current)) {
+        throw Errors.conflict('Anda sudah memiliki kunci tanda tangan yang aktif.');
+      }
+
+      await archiveActiveKey(tx, userId);
+      const key = await tx.userSigningKey.create({
+        data: {
+          userId,
+          algorithm: material.algorithm,
+          publicKey: material.publicKey,
+          fingerprint: material.fingerprint,
+          encryptedPrivateKey: material.encryptedPrivateKey,
+          kdfSalt: material.kdfSalt,
+          kdfParams: material.kdfParams as unknown as Prisma.InputJsonValue,
+          iv: material.iv,
+          authTag: material.authTag,
+          approvedById: approved.decidedById,
+          approvedAt: approved.decidedAt ?? now,
+          expiresAt: expiryFrom(now, days),
+        },
+      });
+
+      return { id: key.id, expiresAt: key.expiresAt, state: effectiveState(key) };
+    });
   },
 
   /**
@@ -909,7 +924,7 @@ export const EsignService = {
 
     let rewrapped;
     try {
-      rewrapped = rewrapKeyMaterial(toMaterial(key), currentPassphrase, newPassphrase);
+      rewrapped = await rewrapKeyMaterial(toMaterial(key), currentPassphrase, newPassphrase);
     } catch (error) {
       if (error instanceof EsignError) {
         await recordFailedAttempt(key.id, key.failedAttempts);
@@ -1200,7 +1215,7 @@ export const EsignService = {
 
     let signedRevocation;
     try {
-      signedRevocation = signRevocation(toMaterial(key!), passphrase, statement);
+      signedRevocation = await signRevocation(toMaterial(key!), passphrase, statement);
     } catch (error) {
       if (error instanceof EsignError) {
         await recordFailedAttempt(key!.id, key!.failedAttempts);
@@ -1215,8 +1230,11 @@ export const EsignService = {
     }
 
     const updated = await prisma.$transaction(async (tx) => {
-      const sig = await tx.letterSignature.update({
-        where: { id: target!.id },
+      // `revokedAt: null` is part of the update, not only of the check above:
+      // two officials may both pass that check before either commits, and the
+      // later write must not overwrite the first one's time, reason and name.
+      const { count } = await tx.letterSignature.updateMany({
+        where: { id: target!.id, revokedAt: null },
         data: {
           revokedAt,
           revokedReason: trimmed,
@@ -1227,6 +1245,11 @@ export const EsignService = {
           revocationPublicKey: signedRevocation.publicKey,
         },
       });
+      if (count === 0) {
+        throw Errors.conflict(
+          'Naskah ini sudah dicabut. Muat ulang halaman untuk melihat pencabutannya.'
+        );
+      }
 
       await tx.letterFlowEvent.create({
         data: {
@@ -1244,7 +1267,7 @@ export const EsignService = {
           userId: actor.id,
           action: 'REVOKE',
           entity: 'LetterSignature',
-          entityId: sig.id,
+          entityId: target!.id,
           newValues: {
             revokedAt: revokedAt.toISOString(),
             revokedReason: trimmed,
@@ -1254,7 +1277,7 @@ export const EsignService = {
         },
       });
 
-      return sig;
+      return { id: target!.id };
     });
 
     await clearFailedAttempts(key!.id);
@@ -1342,8 +1365,8 @@ export const EsignService = {
     return {
       success: true,
       signatureId: updated.id,
-      revokedAt: updated.revokedAt,
-      revokedReason: updated.revokedReason,
+      revokedAt,
+      revokedReason: trimmed,
     };
   },
 
@@ -1453,7 +1476,7 @@ export const EsignService = {
 
     let signed;
     try {
-      signed = signPayload(toMaterial(key!), passphrase, payload);
+      signed = await signPayload(toMaterial(key!), passphrase, payload);
     } catch (error) {
       if (error instanceof EsignError) {
         await recordFailedAttempt(key!.id, key!.failedAttempts);
@@ -1646,7 +1669,17 @@ export const EsignService = {
             : LETTER_PDF_GENERATOR;
 
           const pdfHash = crypto.createHash('sha256').update(pdfBuffer).digest('hex');
-          const pdfSignature = signPdfHash(toMaterial(key!), passphrase, pdfHash);
+          /**
+           * KDF berjalan async, tetapi tetap di dalam transaksi ini.
+           *
+           * Sejak #1204 `signPdfHash` memakai `crypto.scrypt` async: ~86 ms pada
+           * N=2^15, dijalankan di threadpool sehingga tidak menahan event loop.
+           * Transaksi ini beranggaran 20 detik (`timeout` di bawah), jadi KDF
+           * memakai di bawah 0,5% darinya. Memindahkannya keluar berarti
+           * merender PDF sebelum transaksi dibuka — padahal rendering dan arsip
+           * byte-nya sengaja berada di dalam transaksi yang sama.
+           */
+          const pdfSignature = await signPdfHash(toMaterial(key!), passphrase, pdfHash);
 
           const withPdf = await tx.letterSignature.update({
             where: { id: signature.id },

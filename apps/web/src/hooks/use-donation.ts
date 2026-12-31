@@ -1,6 +1,8 @@
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import {
+  donationMonthlyReportSchema,
   OFFERED_DONATION_TYPES,
+  type DonationMonthlyReport,
   type OfferedDonationType,
 } from "@cipansor/shared";
 import api, { ApiResponse, PaginatedResponse } from "@/lib/api";
@@ -319,6 +321,20 @@ export function useDonationStats() {
         await api.get<ApiResponse<DonationStats>>("/donation/stats");
       return response.data.data;
     },
+  });
+}
+
+export function useDonationMonthlyReport(year: number, enabled = true) {
+  return useQuery({
+    queryKey: ["donation", "monthly-report", year],
+    queryFn: async () => {
+      const response = await api.get<ApiResponse<DonationMonthlyReport>>(
+        "/donation/monthly-report",
+        { params: { year }, skipErrorToast: true },
+      );
+      return donationMonthlyReportSchema.parse(response.data.data);
+    },
+    enabled,
   });
 }
 

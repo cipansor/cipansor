@@ -20,9 +20,10 @@ import { join, relative, resolve } from 'path';
  * `new Date(x.getFullYear(), x.getMonth() + i, …)` is the server's month, which
  * on a UTC container is still the previous month between 00:00 and 06:59 WIB
  * on the 1st — the finance cash-flow forecast labelled its first bucket with
- * the month that had just ended and dropped the last requested month (#1149).
- * `MONTH_GUARDED` pins the modules whose month arithmetic must come from
- * `wibMonthYear`/`wibMonthRange`.
+ * the month that had just ended and dropped the last requested month (#1149),
+ * and the homeroom class dashboard summarised the month that had just ended
+ * (#1198). `MONTH_GUARDED` pins the modules whose month arithmetic must come
+ * from `wibMonthYear`/`wibMonthRange`.
  *
  * This guard does not forbid the pattern everywhere — plenty of other modules
  * still shift an instant that way. It pins the modules where the bug lived, so
@@ -33,17 +34,20 @@ const API = resolve(__dirname, '..', '..');
 
 /** The files whose day bounds must be WIB: the dashboard module and its metrics,
  * the analytics module (dashboard card + parent activity chart), the calendar's
- * "today" reader, and the enhancement dashboard's quick stats. */
+ * "today" reader, the enhancement dashboard's quick stats, and the homeroom
+ * dashboard's 30/90-day windows. */
 const GUARDED = [
   'src/modules/dashboard',
   'src/lib/dashboard-metrics.ts',
   'src/modules/analytics',
   'src/modules/calendar',
   'src/modules/dashboard-enhancement',
+  'src/modules/homeroom',
 ];
 
-/** The files whose month buckets must be WIB: the finance cash-flow forecast. */
-const MONTH_GUARDED = ['src/modules/finance-enhancement'];
+/** The files whose month buckets must be WIB: the finance cash-flow forecast
+ * and the homeroom class dashboard. */
+const MONTH_GUARDED = ['src/modules/finance-enhancement', 'src/modules/homeroom'];
 
 function sourceFiles(path: string): string[] {
   const full = join(API, path);
@@ -64,6 +68,12 @@ const LOCAL_MIDNIGHT = /\.setHours\(\s*0\s*,\s*0\s*,\s*0\s*,\s*0\s*\)/;
 // x.getMonth() + …)`. The year/month pair is what makes it local — a
 // `new Date(Date.UTC(...))` is not matched.
 const LOCAL_MONTH = /new\s+Date\(\s*[\w.$]+\.getFullYear\(\)\s*,\s*[\w.$]+\.getMonth\(\)/;
+
+// Another server-clock month start: `startOfMonth.setDate(1)` keeps the
+// current time-of-day and, on a UTC container, stays in the previous month
+// during 00:00–06:59 WIB on the 1st. A relative shift such as
+// `d.setDate(d.getDate() + 1)` is not matched.
+const LOCAL_MONTH_START = /\.setDate\(\s*1\s*\)/;
 
 // Scan the file as one code text, not line by line: a constructor split across
 // lines (`new Date(\n  now.getFullYear(),\n  now.getMonth() + i,\n  1\n)`) is
@@ -96,6 +106,14 @@ describe('the dashboard bounds its day in WIB, not in the server clock', () => {
   it.each(MONTH_GUARDED)('%s buckets no month with the server clock', (path) => {
     const offenders = sourceFiles(path)
       .filter((file) => LOCAL_MONTH.test(codeText(file)))
+      .map((file) => relative(API, file));
+
+    expect(offenders).toEqual([]);
+  });
+
+  it.each(GUARDED)('%s starts no month with a local setDate(1)', (path) => {
+    const offenders = sourceFiles(path)
+      .filter((file) => LOCAL_MONTH_START.test(codeText(file)))
       .map((file) => relative(API, file));
 
     expect(offenders).toEqual([]);
@@ -146,5 +164,12 @@ describe('the dashboard bounds its day in WIB, not in the server clock', () => {
     ).toBe(true);
     // A month built on the UTC calendar is not the server's month.
     expect(LOCAL_MONTH.test('new Date(Date.UTC(year, month, 1))')).toBe(false);
+  });
+
+  it('the setDate(1) predicate catches a local month start, and spares a relative shift', () => {
+    expect(
+      LOCAL_MONTH_START.test('const startOfMonth = new Date();\nstartOfMonth.setDate(1);')
+    ).toBe(true);
+    expect(LOCAL_MONTH_START.test('d.setDate(d.getDate() + 1);')).toBe(false);
   });
 });

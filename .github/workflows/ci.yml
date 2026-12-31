@@ -157,7 +157,7 @@ jobs:
       RUN_DB_TESTS: '1'
     services:
       postgres:
-        image: postgres:16
+        image: postgres:19-alpine
         env:
           POSTGRES_DB: cipansor_test
           POSTGRES_USER: postgres

@@ -156,6 +156,7 @@ beforeEach(() => {
 afterEach(() => {
   vi.useRealTimers();
   vi.clearAllMocks();
+  vi.unstubAllGlobals();
 });
 
 describe("SpmbAnnouncement", () => {
@@ -499,5 +500,179 @@ describe("SpmbAnnouncement", () => {
       vi.advanceTimersByTime(5000);
     });
     expect(screen.queryByTestId("spmb-announcement-dialog")).toBeNull();
+  });
+});
+
+/**
+ * WebKit ignores `scroll-padding-bottom` when focus scrolls the page, so a Tab
+ * into the footer stopped with the link inside the card — the failure that kept
+ * `main` red (#1177). The component now moves the focused element itself.
+ */
+describe("SpmbAnnouncement — keyboard focus stays clear of the card", () => {
+  /** jsdom has no layout, so every rect is zero unless a test says otherwise. */
+  function stubRect(
+    el: Element,
+    top: number,
+    bottom: number,
+    left = 0,
+    right = 200,
+  ) {
+    Object.defineProperty(el, "getBoundingClientRect", {
+      configurable: true,
+      value: () => ({
+        top,
+        bottom,
+        left,
+        right,
+        width: right - left,
+        height: bottom - top,
+        x: left,
+        y: top,
+        toJSON: () => ({}),
+      }),
+    });
+  }
+
+  function outsideLink() {
+    const link = document.createElement("a");
+    link.href = "#kontak";
+    link.textContent = "Kontak";
+    document.body.appendChild(link);
+    return link;
+  }
+
+  it("scrolls a focused footer link out from behind the card", () => {
+    const scrollBy = vi.fn();
+    vi.stubGlobal("scrollBy", scrollBy);
+    render(<SpmbAnnouncement locale="id" />);
+    act(() => {
+      vi.advanceTimersByTime(5000);
+    });
+    stubRect(screen.getByTestId("spmb-announcement-dialog"), 600, 800);
+    const link = outsideLink();
+    // The browser parked the link at the viewport edge, inside the card.
+    stubRect(link, 770, 790);
+    try {
+      link.focus();
+      fireEvent.focusIn(link);
+      expect(scrollBy).toHaveBeenCalled();
+      // 790 (link bottom) - 600 (card top) + 8 of clearance.
+      expect(scrollBy.mock.calls[0][0]).toMatchObject({ top: 198 });
+    } finally {
+      link.remove();
+    }
+  });
+
+  it("leaves a focused element above the card alone", () => {
+    const scrollBy = vi.fn();
+    vi.stubGlobal("scrollBy", scrollBy);
+    render(<SpmbAnnouncement locale="id" />);
+    act(() => {
+      vi.advanceTimersByTime(5000);
+    });
+    stubRect(screen.getByTestId("spmb-announcement-dialog"), 600, 800);
+    const link = outsideLink();
+    stubRect(link, 300, 320);
+    try {
+      link.focus();
+      fireEvent.focusIn(link);
+      expect(scrollBy).not.toHaveBeenCalled();
+    } finally {
+      link.remove();
+    }
+  });
+
+  it("leaves a focused link beside the card alone", () => {
+    // The footer's third column sits beside the card on a wide screen. A
+    // vertical-only check scrolled it under the pointer before the click
+    // landed, so the link never received the release (#1177).
+    const scrollBy = vi.fn();
+    vi.stubGlobal("scrollBy", scrollBy);
+    render(<SpmbAnnouncement locale="id" />);
+    act(() => {
+      vi.advanceTimersByTime(5000);
+    });
+    stubRect(screen.getByTestId("spmb-announcement-dialog"), 600, 800, 0, 384);
+    const link = outsideLink();
+    stubRect(link, 700, 720, 900, 1100);
+    try {
+      link.focus();
+      fireEvent.focusIn(link);
+      expect(scrollBy).not.toHaveBeenCalled();
+    } finally {
+      link.remove();
+    }
+  });
+
+  it("does not move the page when a pointer press focused the link", () => {
+    // A pointer press focuses its target before the button is released; moving
+    // the page then hands the release to whatever slid under the pointer.
+    const scrollBy = vi.fn();
+    vi.stubGlobal("scrollBy", scrollBy);
+    render(<SpmbAnnouncement locale="id" />);
+    act(() => {
+      vi.advanceTimersByTime(5000);
+    });
+    stubRect(screen.getByTestId("spmb-announcement-dialog"), 600, 800, 0, 384);
+    const link = outsideLink();
+    // Partly visible from the card's side, the case that used to scroll.
+    stubRect(link, 770, 790, 300, 500);
+    try {
+      fireEvent.pointerDown(link);
+      link.focus();
+      fireEvent.focusIn(link);
+      expect(scrollBy).not.toHaveBeenCalled();
+      // Keyboard focus after the release is scrolled clear again.
+      fireEvent.pointerUp(link);
+      fireEvent.focusIn(link);
+      expect(scrollBy).toHaveBeenCalled();
+    } finally {
+      link.remove();
+    }
+  });
+
+  it("does not scroll for focus inside the card itself", () => {
+    const scrollBy = vi.fn();
+    vi.stubGlobal("scrollBy", scrollBy);
+    render(<SpmbAnnouncement locale="id" />);
+    act(() => {
+      vi.advanceTimersByTime(5000);
+    });
+    const card = screen.getByTestId("spmb-announcement-dialog");
+    stubRect(card, 600, 800);
+    act(() => {
+      within(card).getByRole("button", { name: "Nanti saja" }).focus();
+    });
+    expect(scrollBy).not.toHaveBeenCalled();
+  });
+
+  it("removes the reserve and the handler when the card closes", () => {
+    const scrollBy = vi.fn();
+    vi.stubGlobal("scrollBy", scrollBy);
+    render(<SpmbAnnouncement locale="id" />);
+    act(() => {
+      vi.advanceTimersByTime(5000);
+    });
+    stubRect(screen.getByTestId("spmb-announcement-dialog"), 600, 800);
+    act(() => {
+      vi.advanceTimersByTime(16); // the requestAnimationFrame that measures
+    });
+    // 768 (jsdom's viewport height) - 600 + 8.
+    expect(document.documentElement.style.scrollPaddingBottom).toBe("176px");
+    expect(document.body.style.paddingBottom).toBe("176px");
+
+    fireEvent.click(screen.getByRole("button", { name: "Nanti saja" }));
+    expect(document.documentElement.style.scrollPaddingBottom).toBe("");
+    expect(document.body.style.paddingBottom).toBe("");
+
+    const link = outsideLink();
+    stubRect(link, 770, 790);
+    try {
+      link.focus();
+      fireEvent.focusIn(link);
+      expect(scrollBy).not.toHaveBeenCalled();
+    } finally {
+      link.remove();
+    }
   });
 });

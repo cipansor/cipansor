@@ -267,10 +267,13 @@ describeDb('Database Schema - Tahfidz Models', () => {
     });
 
     it('should have quality_score between 0 and 100', async () => {
+      // PostgreSQL 18+ lists NOT NULL constraints in this view too; skip them,
+      // because this test is about a numeric CHECK bound (0..100), not nullability.
       const constraints = await prisma.$queryRaw<any[]>`
         SELECT constraint_name, check_clause
         FROM information_schema.check_constraints
-        WHERE constraint_name LIKE '%quality_score%';
+        WHERE constraint_name LIKE '%quality_score%'
+          AND check_clause NOT LIKE '%IS NOT NULL%';
       `;
 
       // If constraint exists, verify it

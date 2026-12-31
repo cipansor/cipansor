@@ -16,6 +16,10 @@
     // (process, Buffer, path, __dirname).
     "types": ["node"]
   },
-  "include": ["e2e/**/*.ts", "playwright.config.ts"],
+  "include": [
+    "e2e/**/*.ts",
+    "playwright.config.ts",
+    "playwright.pwa.config.ts"
+  ],
   "exclude": ["node_modules"]
 }

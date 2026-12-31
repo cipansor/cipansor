@@ -746,7 +746,7 @@ issue`, dan approval tetap milik `Gerbang tinjau PR`.
 
 ## Rantai pasok CI
 
-Tiga aturan menjaga rantai pasok CI; ketiganya ditegakkan mesin, jadi
+Empat aturan menjaga rantai pasok CI; keempatnya ditegakkan mesin, jadi
 pelanggarannya memerahkan job **Tests** — bukan sekadar konvensi.
 
 - **Action dipaku ke commit SHA penuh.** Setiap `uses:` pihak ketiga di
@@ -789,16 +789,17 @@ pelanggarannya memerahkan job **Tests** — bukan sekadar konvensi.
   digest yang ditulis di berkas workflow. Penjaganya
   `apps/api/src/utils/image-pinning.guard.test.ts`; ia mengabaikan `FROM <stage>`
   (rujukan stage build, bukan image) dan baris `# syntax=docker/dockerfile:1`.
-
-**PostgreSQL: beda major antara compose dan CI — disengaja, bukan kelalaian.**
-`docker-compose.yml` menjalankan `postgres:19-alpine` (jalur "Recommended
-Method (Docker Compose)" di [`DEPLOYMENT.md`](DEPLOYMENT.md)), sedangkan service
-container CI dan E2E masih `postgres:16`. Commit `473664a8` menggerakkan compose
-saja, dan tidak ada penjaga yang membandingkan keduanya seperti
-`redis-image-consistency.guard.test.ts` membandingkan redis — jadi CI menguji
-PostgreSQL 16 sementara instalasi compose menjalankan 19. Ini dicatat sebagai
-keputusan sadar: menyelaraskannya adalah #1200, sedangkan #1170 hanya memaku
-digest tanpa mengubah tag atau versi image mana pun.
+- **Image PostgreSQL di CI/E2E = image di `docker-compose.yml`.** Service
+  container `postgres` di `.github/workflows/ci.yml` dan
+  `.github/workflows/e2e-tests.yml` harus memakai tag yang sama dengan
+  `docker-compose.yml` (jalur "Recommended Method (Docker Compose)" di
+  [`DEPLOYMENT.md`](DEPLOYMENT.md)). Commit `473664a8` menggerakkan compose ke
+  `postgres:19-alpine` saja, sehingga CI dan E2E menguji PostgreSQL 16 sementara
+  instalasi menjalankan 19 — tiga major di belakang, dan tidak ada yang merah.
+  Yang dibandingkan hanya tag (`postgres:<tag>`), bukan registry atau digest,
+  sehingga penjaga tetap benar bila image compose kelak dipaku `@sha256:…`
+  (#1170) sementara service workflow tetap tag. Penjaganya
+  `apps/api/src/utils/postgres-image-consistency.guard.test.ts`.
 - **Karantina rilis npm ditegakkan Dependabot, bukan pnpm.** `minimumReleaseAge`
   di `pnpm-workspace.yaml` sengaja `0`, bukan bawaan sehari pnpm 12: resolusi
   non-TTY yang harus memilih versi lebih muda dari jendela gagal keras dengan

@@ -7,6 +7,7 @@ import {
   getActiveRoleUnitId,
   getDashboardForRole,
   getEffectiveRole,
+  hasAuthorizedRole,
   isLegacyRole,
   roleCodeRouteAccess,
   roleRouteAccess,
@@ -1264,5 +1265,60 @@ describe("getActiveRoleUnitId", () => {
         ],
       }),
     ).toBe("unit-sd");
+  });
+});
+
+describe("hasAuthorizedRole", () => {
+  const adminStaff = ["SUPER_ADMIN", "UNIT_ADMIN", "STAFF"] as const;
+
+  it("admits the RoleCodes a legacy bucket expands to", () => {
+    expect(
+      hasAuthorizedRole(
+        { userRoles: [{ isPrimary: true, role: { code: "SDIT_TATA_USAHA" } }] },
+        adminStaff,
+      ),
+    ).toBe(true);
+    expect(
+      hasAuthorizedRole(
+        { userRoles: [{ isPrimary: true, role: { code: "YAYASAN_KETUA" } }] },
+        adminStaff,
+      ),
+    ).toBe(true);
+  });
+
+  it("refuses komite and alumni, whose codes have no legacy bucket", () => {
+    for (const code of ["SMPIT_ALUMNI", "SMPIT_KOMITE"]) {
+      expect(
+        hasAuthorizedRole(
+          {
+            // The seed gives both a legacy column (STUDENT / STAFF) that
+            // reaches the page — the API still compares the RoleCode.
+            role: "STAFF",
+            userRoles: [{ isPrimary: true, role: { code } }],
+          },
+          adminStaff,
+        ),
+        code,
+      ).toBe(false);
+    }
+  });
+
+  it("accepts a legacy bucket carried in user.role (pre-migration token)", () => {
+    expect(hasAuthorizedRole({ role: "STAFF" }, adminStaff)).toBe(true);
+    expect(hasAuthorizedRole({ role: "STUDENT" }, adminStaff)).toBe(false);
+  });
+
+  it("admits a native RoleCode listed verbatim", () => {
+    expect(
+      hasAuthorizedRole(
+        { userRoles: [{ isPrimary: true, role: { code: "SUPER_ADMIN" } }] },
+        ["SUPER_ADMIN"],
+      ),
+    ).toBe(true);
+  });
+
+  it("refuses an anonymous user", () => {
+    expect(hasAuthorizedRole(null, adminStaff)).toBe(false);
+    expect(hasAuthorizedRole({}, adminStaff)).toBe(false);
   });
 });

@@ -1,5 +1,4 @@
 import { randomBytes } from 'crypto';
-import bcrypt from 'bcryptjs';
 import { config } from '../../config';
 import { prisma } from '../../lib/prisma';
 import { Prisma, AdmissionStatus, Gender } from '@prisma/client';
