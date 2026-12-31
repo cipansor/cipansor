@@ -1,0 +1,91 @@
+"""Uji unit untuk .github/scripts/sdlc-agent.py.
+
+Dijalankan oleh langkah "Uji skrip agen" di `agent-triage.yml` sebelum agen
+memakai token LLM: kesalahan di sini harus gagal cepat, bukan membakar token.
+"""
+
+from __future__ import annotations
+
+import importlib.util
+import os
+import pathlib
+import unittest
+from unittest import mock
+
+SCRIPT = pathlib.Path(__file__).resolve().parents[1] / "sdlc-agent.py"
+
+
+def load_module():
+    spec = importlib.util.spec_from_file_location("sdlc_agent", SCRIPT)
+    module = importlib.util.module_from_spec(spec)
+    assert spec.loader is not None
+    spec.loader.exec_module(module)
+    return module
+
+
+sdlc = load_module()
+
+
+class EnvTest(unittest.TestCase):
+    def test_unset_uses_default(self):
+        with mock.patch.dict(os.environ, {}, clear=True):
+            self.assertEqual(sdlc.env("MISSING", "bawaan"), "bawaan")
+
+    def test_empty_uses_default(self):
+        # A repository variable that is not set reaches the step as "".
+        with mock.patch.dict(os.environ, {"LLM_MODEL": ""}, clear=True):
+            self.assertEqual(sdlc.env("LLM_MODEL", "anthropic/model"), "anthropic/model")
+
+    def test_value_wins_over_default(self):
+        with mock.patch.dict(os.environ, {"LLM_MODEL": "openai/gpt-5"}, clear=True):
+            self.assertEqual(sdlc.env("LLM_MODEL", "anthropic/model"), "openai/gpt-5")
+
+    def test_required_empty_exits(self):
+        with mock.patch.dict(os.environ, {"LLM_API_KEY": ""}, clear=True):
+            with self.assertRaises(SystemExit):
+                sdlc.env("LLM_API_KEY", required=True)
+
+
+class TargetTest(unittest.TestCase):
+    def test_issue_number_from_payload(self):
+        payload = {
+            "repository": {"full_name": "cipansor/cipansor"},
+            "issue": {"number": 12},
+        }
+        self.assertEqual(sdlc.target_of(payload), ("cipansor/cipansor", 12, None))
+
+    def test_manual_dispatch_falls_back_to_env(self):
+        with mock.patch.dict(os.environ, {"SDLC_TARGET_NUMBER": "77"}, clear=True):
+            self.assertEqual(sdlc.target_of({}), ("", "77", None))
+
+    def test_block_carries_head_and_pr_ref(self):
+        payload = {
+            "repository": {"full_name": "cipansor/cipansor"},
+            "pull_request": {"number": 5, "head": {"sha": "abc123"}},
+            "action": "review_requested",
+            "sender": {"login": "analisaperlengkapan"},
+        }
+        with mock.patch.dict(os.environ, {"SDLC_PR_REF": "FETCH_HEAD"}, clear=True):
+            block = sdlc.target_block(payload)
+        self.assertIn("- nomor: 5", block)
+        self.assertIn("- head_sha: abc123", block)
+        self.assertIn("kode_pr: FETCH_HEAD", block)
+        self.assertIn("analisaperlengkapan", block)
+
+    def test_no_target_means_no_block(self):
+        with mock.patch.dict(os.environ, {}, clear=True):
+            self.assertEqual(sdlc.target_block({}), "")
+
+
+class PayloadTest(unittest.TestCase):
+    def test_empty_payload(self):
+        self.assertEqual(sdlc.payload_block({}), "")
+
+    def test_truncates_long_payload(self):
+        block = sdlc.payload_block({"body": "x" * (sdlc.PAYLOAD_LIMIT + 500)})
+        self.assertIn("(dipotong)", block)
+        self.assertLess(len(block), sdlc.PAYLOAD_LIMIT + 200)
+
+
+if __name__ == "__main__":
+    unittest.main()

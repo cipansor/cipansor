@@ -56,6 +56,9 @@ jobs:
         with:
           python-version: '3.12'
 
+      - name: Uji skrip agen
+        run: python3 -m unittest discover -s .github/scripts/tests -q
+
       - name: Pasang OpenHands SDK
         run: |
           python -m pip install --quiet --disable-pip-version-check \

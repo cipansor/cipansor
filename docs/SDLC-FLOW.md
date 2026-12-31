@@ -841,10 +841,18 @@ menjadi kontrak prompt itu.
 | Workflow           | Pemicu                                              | Tugas             |
 | ------------------ | --------------------------------------------------- | ----------------- |
 | `agent-triage.yml` | `issues: opened, edited, labeled` (aktor bukan bot) | `prompts/triase`  |
-| `agent-gate.yml`   | `pull_request_target`: reviewer `cipansor-bot` diminta, atau label `tinjau` | `prompts/gerbang` |
+| `agent-gate.yml`   | `pull_request_target`: reviewer `cipansor-bot` diminta, atau label `tinjau`; `workflow_run` CI hijau | `prompts/gerbang` |
 
 Keduanya `workflow_dispatch` juga, untuk memutar ulang satu sasaran dengan
-tangan. Izin sengaja minimal: `contents: read`, `issues: write`,
+tangan.
+
+**Kode PR tidak pernah dieksekusi.** Gerbang meng-checkout branch default
+(tepercaya) dan mengambil kepala PR sebagai data (`git fetch refs/pull/<n>/head`),
+lalu agen membacanya dengan `git show`. Tanpa aturan itu, PR dari fork bisa
+mengubah `.github/scripts/sdlc-agent.py` dan skrip itu akan berjalan dengan token
+bot serta kunci LLM (CWE-829). `workflow_run` CI hijau mengembalikan jalur yang
+dulu dipegang dispatch `pr-lifecycle`: head hijau tidak luput hanya karena tidak
+ada yang meminta tinjauan lagi. Izin sengaja minimal: `contents: read`, `issues: write`,
 `pull-requests: write` — armada mengomentari, melabeli, dan meninjau; ia tidak
 pernah push dan tidak pernah membuka PR. Komentar tetap datang sebagai
 `cipansor-bot` lewat `secrets.CIPANSOR_BOT_TOKEN`.

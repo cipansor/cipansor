@@ -1,17 +1,21 @@
-# Gerbang tinjau PR dijalankan di runner GitHub Actions, bukan di sandbox
-# OpenHands Cloud — alasannya sama dengan `agent-triage.yml`.
+# Gerbang tinjau PR berjalan di runner GitHub Actions, bukan sandbox Cloud.
 #
-# Pemicunya permintaan manusia, bukan setiap perubahan head: reviewer
-# `cipansor-bot` diminta, atau label `tinjau` dipasang. `pull_request_target`
-# dipakai supaya rahasia (kunci LLM dan token bot) tersedia juga untuk PR dari
-# fork; kode PR hanya di-checkout untuk dibaca, tidak pernah dijalankan oleh
-# workflow ini. Idempotensi "satu review per head" tetap dijaga prompt gerbang
-# (`<!-- sdlc:gerbang:<pr>:<sha> -->`).
+# KEAMANAN: kode PR tidak dieksekusi. Runner checkout branch default
+# (tepercaya); kepala PR diambil sebagai data lewat `git fetch
+# refs/pull/<n>/head` lalu dibaca dengan `git show`. Skrip agen selalu versi
+# branch default, jadi PR dari fork tidak bisa menyisipkan skrip yang berjalan
+# dengan token bot dan kunci LLM.
+#
+# Pemicu: permintaan reviewer `cipansor-bot`, label `tinjau`, `workflow_run`
+# CI hijau (jalur yang dulu dipegang dispatch `pr-lifecycle`), dan manual.
 name: SDLC agent · gerbang
 
 on:
   pull_request_target:
     types: [review_requested, labeled]
+  workflow_run:
+    workflows: [CI]
+    types: [completed]
   workflow_dispatch:
     inputs:
       pr:
@@ -25,7 +29,7 @@ permissions:
   pull-requests: write
 
 concurrency:
-  group: sdlc-gate-${{ github.event.pull_request.number || inputs.pr }}
+  group: sdlc-gate-${{ github.event.pull_request.number || github.event.workflow_run.pull_requests[0].number || inputs.pr }}
   cancel-in-progress: true
 
 jobs:
@@ -33,30 +37,83 @@ jobs:
     if: >-
       github.event_name == 'workflow_dispatch' ||
       github.event.requested_reviewer.login == 'cipansor-bot' ||
-      github.event.label.name == 'tinjau'
+      github.event.label.name == 'tinjau' ||
+      (github.event_name == 'workflow_run' &&
+       github.event.workflow_run.event == 'pull_request' &&
+       github.event.workflow_run.conclusion == 'success')
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     steps:
-      - name: Checkout kepala PR
+      - name: Tentukan sasaran
+        id: target
+        env:
+          EVENT_PATH: ${{ github.event_path }}
+          MANUAL_PR: ${{ inputs.pr }}
+        run: |
+          python3 - <<'PY' >> "$GITHUB_OUTPUT"
+          import json, os
+          payload = json.load(open(os.environ["EVENT_PATH"], encoding="utf-8"))
+          run = payload.get("workflow_run") or {}
+          pr = payload.get("pull_request") or {}
+          number = (pr.get("number")
+                    or (run.get("pull_requests") or [{}])[0].get("number")
+                    or os.environ.get("MANUAL_PR") or "")
+          sha = (pr.get("head") or {}).get("sha") or run.get("head_sha") or ""
+          print(f"pr={number}")
+          print(f"sha={sha}")
+          PY
+
+      - name: Lewati bila head sudah ditinjau
+        id: skip
+        if: steps.target.outputs.pr != ''
+        env:
+          GH_TOKEN: ${{ secrets.CIPANSOR_BOT_TOKEN }}
+          REPO: ${{ github.repository }}
+          PR: ${{ steps.target.outputs.pr }}
+          SHA: ${{ steps.target.outputs.sha }}
+        run: |
+          if gh api "repos/$REPO/pulls/$PR/reviews?per_page=100" --paginate \
+               --jq '.[].body' 2>/dev/null | grep -q "sdlc:gerbang:$PR:$SHA"; then
+            echo "skip=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "skip=false" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Checkout branch default
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
-          ref: ${{ github.event.pull_request.head.sha || github.sha }}
-          fetch-depth: 1
+          ref: ${{ github.event.repository.default_branch }}
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Ambil kode PR sebagai data
+        if: steps.target.outputs.pr != '' && steps.skip.outputs.skip != 'true'
+        env:
+          PR: ${{ steps.target.outputs.pr }}
+        run: git fetch --no-tags origin "+refs/pull/$PR/head:refs/remotes/origin/pr-$PR"
 
       - name: Siapkan Python
+        if: steps.target.outputs.pr != '' && steps.skip.outputs.skip != 'true'
         uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5
         with:
           python-version: '3.12'
 
+      - name: Uji skrip agen
+        if: steps.target.outputs.pr != '' && steps.skip.outputs.skip != 'true'
+        run: python3 -m unittest discover -s .github/scripts/tests -q
+
       - name: Pasang OpenHands SDK
+        if: steps.target.outputs.pr != '' && steps.skip.outputs.skip != 'true'
         run: |
           python -m pip install --quiet --disable-pip-version-check \
             openhands-sdk openhands-workspace openhands-tools
 
       - name: Gerbang tinjau
+        if: steps.target.outputs.pr != '' && steps.skip.outputs.skip != 'true'
         env:
           SDLC_TASK: gerbang
-          SDLC_TARGET_NUMBER: ${{ inputs.pr }}
+          SDLC_TARGET_NUMBER: ${{ steps.target.outputs.pr }}
+          SDLC_PR_REF: origin/pr-${{ steps.target.outputs.pr }}
           LLM_API_KEY: ${{ secrets.LLM_API_KEY }}
           LLM_MODEL: ${{ vars.SDLC_LLM_MODEL }}
           LLM_BASE_URL: ${{ vars.SDLC_LLM_BASE_URL }}

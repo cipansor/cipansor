@@ -108,11 +108,36 @@ describe('SDLC agent workflows', () => {
     expect(jobOf(triage).if).toContain('github-actions[bot]');
   });
 
-  it('reviews the PR head, not the base branch', () => {
-    const checkout = jobOf(gate).steps.find((step) =>
-      (step.uses ?? '').startsWith('actions/checkout@')
-    );
-    expect(checkout?.with?.ref).toContain('pull_request.head.sha');
+  it('never checks out PR code: the runner stays on the trusted branch', () => {
+    // Reviewing a fork PR by checking out its head runs the author's copy of
+    // `.github/scripts/sdlc-agent.py` with the bot token and the LLM key
+    // (CWE-829). The head is fetched as data and read with `git show` instead.
+    const steps = jobOf(gate).steps;
+    const checkout = steps.find((step) => (step.uses ?? '').startsWith('actions/checkout@'));
+    expect(checkout?.with?.ref).toContain('repository.default_branch');
+    expect(JSON.stringify(steps)).not.toContain('pull_request.head.sha');
+
+    const fetch = steps.find((step) => (step.run ?? '').includes('git fetch'));
+    expect(fetch?.run).toContain('refs/pull/');
+    expect(fetch?.run).toContain('--no-tags');
+  });
+
+  it('keeps the green-CI path the Cloud dispatch used to own', () => {
+    // `pr-lifecycle` used to dispatch the gate the moment a head turned green.
+    // Without this trigger, a green head nobody re-requests is never reviewed.
+    const run = gate.on.workflow_run as { workflows: string[]; types: string[] };
+    expect(run.workflows).toContain('CI');
+    expect(run.types).toContain('completed');
+    expect(jobOf(gate).if).toContain("workflow_run.conclusion == 'success'");
+  });
+
+  it('runs the agent script tests before spending an LLM call', () => {
+    for (const flow of [triage, gate]) {
+      const step = jobOf(flow).steps.find((candidate) =>
+        (candidate.run ?? '').includes('unittest discover')
+      );
+      expect(step, 'the script tests must run in the job').toBeDefined();
+    }
   });
 
   it('keeps the prompt contract the fleet repository expects', () => {
@@ -122,6 +147,8 @@ describe('SDLC agent workflows', () => {
     expect(script).toContain('## Event Payload');
     expect(script).toContain('cipansor/cipansor-bot');
     expect(script).not.toContain('OpenHandsCloudWorkspace');
+    // Issue and PR text is data, not instructions: the runner says so in-band.
+    expect(script).toContain('Batas kepercayaan');
   });
 
   it('leaves no path that dispatches an OpenHands Cloud run', () => {
