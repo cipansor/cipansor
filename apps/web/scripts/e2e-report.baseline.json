@@ -1,11 +1,13 @@
 {
-  "$comment": "Skip ratchet for the Playwright suite, one list per project. Every entry is a test the suite decides to skip, with the reason from its `skip` annotation. It may only shrink: a new skip fails the E2E gate, and an entry that is no longer skipped must be removed. Regenerate with `node scripts/e2e-report.mjs --update-baseline` after a run of that project.",
+  "$comment": "Skip ratchet for the Playwright suite, one list per project. Every entry is a test the suite decides to skip, with the reason from its `skip` annotation. It may only shrink: a new skip fails the E2E gate, and an entry that is no longer skipped must be removed. Regenerate with `node scripts/e2e-report.mjs --update-baseline` after a run of that project. An entry with `\"optional\": true` is skipped only on some runs — the attendance-pattern tests, which cannot run while the semester is younger than their lookback; it is accepted whether it skips or runs.",
   "chromium": [
     {
       "file": "e2e/attendance-module.spec.ts",
       "line": 147,
       "title": "should mark all students present (bulk action)",
-      "path": ["Attendance - Daily Marking"],
+      "path": [
+        "Attendance - Daily Marking"
+      ],
       "reason": "Bulk mark all not available",
       "review": true
     },
@@ -13,7 +15,9 @@
       "file": "e2e/attendance-module.spec.ts",
       "line": 185,
       "title": "should view attendance history for a class",
-      "path": ["Attendance - View Records"],
+      "path": [
+        "Attendance - View Records"
+      ],
       "reason": "Attendance history page not found",
       "review": true
     },
@@ -21,7 +25,9 @@
       "file": "e2e/attendance-module.spec.ts",
       "line": 214,
       "title": "should view attendance summary statistics",
-      "path": ["Attendance - View Records"],
+      "path": [
+        "Attendance - View Records"
+      ],
       "reason": "No summary statistics found",
       "review": true
     },
@@ -29,7 +35,9 @@
       "file": "e2e/attendance-module.spec.ts",
       "line": 252,
       "title": "should generate attendance report",
-      "path": ["Attendance - Reports"],
+      "path": [
+        "Attendance - Reports"
+      ],
       "reason": "Attendance reports page not found",
       "review": true
     },
@@ -37,15 +45,37 @@
       "file": "e2e/attendance-module.spec.ts",
       "line": 298,
       "title": "should export attendance report to Excel",
-      "path": ["Attendance - Reports"],
+      "path": [
+        "Attendance - Reports"
+      ],
       "reason": "Export button not found",
       "review": true
+    },
+    {
+      "file": "e2e/attendance-pattern.spec.ts",
+      "line": 151,
+      "title": "late three times in 30 days: the wali kelas and the guru BK see it, SD does not",
+      "path": [],
+      "reason": "the semester is too young for this test",
+      "review": false,
+      "optional": true
+    },
+    {
+      "file": "e2e/attendance-pattern.spec.ts",
+      "line": 194,
+      "title": "absent on 2 of 10 recorded days — Alpa and Sakit alike — is a pattern",
+      "path": [],
+      "reason": "the semester is too young for this test",
+      "review": false,
+      "optional": true
     },
     {
       "file": "e2e/auth.spec.ts",
       "line": 211,
       "title": "unit admin should have limited access",
-      "path": ["Role-based Access Control"],
+      "path": [
+        "Role-based Access Control"
+      ],
       "reason": "Unit admin credentials not available",
       "review": true
     },
@@ -53,7 +83,9 @@
       "file": "e2e/finance-management.spec.ts",
       "line": 134,
       "title": "should display invoice list",
-      "path": ["Finance - Invoice Management"],
+      "path": [
+        "Finance - Invoice Management"
+      ],
       "reason": "Finance invoices page not available",
       "review": true
     },
@@ -61,7 +93,9 @@
       "file": "e2e/finance-management.spec.ts",
       "line": 146,
       "title": "should generate bulk invoices",
-      "path": ["Finance - Invoice Management"],
+      "path": [
+        "Finance - Invoice Management"
+      ],
       "reason": "Finance invoices page not available",
       "review": true
     },
@@ -69,7 +103,9 @@
       "file": "e2e/finance-management.spec.ts",
       "line": 182,
       "title": "should view invoice detail",
-      "path": ["Finance - Invoice Management"],
+      "path": [
+        "Finance - Invoice Management"
+      ],
       "reason": "Finance invoices page not available",
       "review": true
     },
@@ -77,7 +113,9 @@
       "file": "e2e/finance-management.spec.ts",
       "line": 330,
       "title": "should display overdue payments",
-      "path": ["Finance - Payment Reminder"],
+      "path": [
+        "Finance - Payment Reminder"
+      ],
       "reason": "Finance reminders page not available",
       "review": true
     },
@@ -85,7 +123,9 @@
       "file": "e2e/finance-management.spec.ts",
       "line": 345,
       "title": "should send payment reminder",
-      "path": ["Finance - Payment Reminder"],
+      "path": [
+        "Finance - Payment Reminder"
+      ],
       "reason": "Finance reminders page not available",
       "review": true
     },
@@ -93,7 +133,9 @@
       "file": "e2e/integration-flows.spec.ts",
       "line": 284,
       "title": "complete PAUD assessment and generate report",
-      "path": ["Integration: PAUD Assessment → Report Generation"],
+      "path": [
+        "Integration: PAUD Assessment → Report Generation"
+      ],
       "reason": "PAUD assessment page not available",
       "review": true
     },
@@ -101,7 +143,9 @@
       "file": "e2e/muhadatsah.spec.ts",
       "line": 63,
       "title": "should allow navigation from list to detail",
-      "path": ["Muhadatsah - View & Evaluate"],
+      "path": [
+        "Muhadatsah - View & Evaluate"
+      ],
       "reason": "No muhadatsah sessions seeded to open",
       "review": true
     },
@@ -109,7 +153,9 @@
       "file": "e2e/staff-attendance.spec.ts",
       "line": 591,
       "title": "the teacher clocks out (browsers without a fake camera)",
-      "path": ["Absen Saya — a punch is recorded"],
+      "path": [
+        "Absen Saya — a punch is recorded"
+      ],
       "reason": "chromium clocks out on screen in the test above",
       "review": false
     },
@@ -117,7 +163,9 @@
       "file": "e2e/student-management.spec.ts",
       "line": 162,
       "title": "should paginate through students",
-      "path": ["Student Management - List & View"],
+      "path": [
+        "Student Management - List & View"
+      ],
       "reason": "Pagination not available or only one page",
       "review": true
     },
@@ -125,7 +173,9 @@
       "file": "e2e/student-management.spec.ts",
       "line": 359,
       "title": "should edit student information",
-      "path": ["Student Management - Update"],
+      "path": [
+        "Student Management - Update"
+      ],
       "reason": "Edit button not found",
       "review": true
     },
@@ -133,7 +183,9 @@
       "file": "e2e/student-management.spec.ts",
       "line": 410,
       "title": "should delete student with confirmation",
-      "path": ["Student Management - Delete"],
+      "path": [
+        "Student Management - Delete"
+      ],
       "reason": "Delete button not found",
       "review": true
     },
@@ -141,7 +193,9 @@
       "file": "e2e/student-management.spec.ts",
       "line": 462,
       "title": "should export students data",
-      "path": ["Student Management - Export"],
+      "path": [
+        "Student Management - Export"
+      ],
       "reason": "Export button not found",
       "review": true
     },
@@ -149,7 +203,9 @@
       "file": "e2e/tahfidz-dashboard.spec.ts",
       "line": 148,
       "title": "should refresh data when refresh button clicked",
-      "path": ["Tahfidz Dashboard"],
+      "path": [
+        "Tahfidz Dashboard"
+      ],
       "reason": "Refresh button not found",
       "review": true
     },
@@ -157,7 +213,9 @@
       "file": "e2e/tahfidz-dashboard.spec.ts",
       "line": 223,
       "title": "should export dashboard data",
-      "path": ["Tahfidz Dashboard - Export & Print"],
+      "path": [
+        "Tahfidz Dashboard - Export & Print"
+      ],
       "reason": "Export button not found",
       "review": true
     },
@@ -165,7 +223,9 @@
       "file": "e2e/teacher-management.spec.ts",
       "line": 16,
       "title": "should display teacher list with correct columns",
-      "path": ["Teacher Management - List and View"],
+      "path": [
+        "Teacher Management - List and View"
+      ],
       "reason": "Teachers page not available",
       "review": true
     },
@@ -173,7 +233,9 @@
       "file": "e2e/teacher-management.spec.ts",
       "line": 52,
       "title": "should view teacher detail",
-      "path": ["Teacher Management - List and View"],
+      "path": [
+        "Teacher Management - List and View"
+      ],
       "reason": "Teachers page not available",
       "review": true
     },
@@ -181,7 +243,9 @@
       "file": "e2e/teacher-management.spec.ts",
       "line": 98,
       "title": "should search teachers",
-      "path": ["Teacher Management - List and View"],
+      "path": [
+        "Teacher Management - List and View"
+      ],
       "reason": "Teachers page not available",
       "review": true
     },
@@ -189,7 +253,9 @@
       "file": "e2e/teacher-management.spec.ts",
       "line": 145,
       "title": "should filter teachers by subject",
-      "path": ["Teacher Management - List and View"],
+      "path": [
+        "Teacher Management - List and View"
+      ],
       "reason": "Teachers page not available",
       "review": true
     },
@@ -197,7 +263,9 @@
       "file": "e2e/teacher-management.spec.ts",
       "line": 195,
       "title": "should create new teacher successfully",
-      "path": ["Teacher Management - Create"],
+      "path": [
+        "Teacher Management - Create"
+      ],
       "reason": "Teachers page not available",
       "review": true
     },
@@ -205,7 +273,9 @@
       "file": "e2e/teacher-management.spec.ts",
       "line": 264,
       "title": "should validate required fields",
-      "path": ["Teacher Management - Create"],
+      "path": [
+        "Teacher Management - Create"
+      ],
       "reason": "Teachers page not available",
       "review": true
     },
@@ -213,7 +283,9 @@
       "file": "e2e/teacher-management.spec.ts",
       "line": 296,
       "title": "should validate email format",
-      "path": ["Teacher Management - Create"],
+      "path": [
+        "Teacher Management - Create"
+      ],
       "reason": "Teachers page not available",
       "review": true
     },
@@ -221,7 +293,9 @@
       "file": "e2e/teacher-management.spec.ts",
       "line": 331,
       "title": "should update teacher information",
-      "path": ["Teacher Management - Update"],
+      "path": [
+        "Teacher Management - Update"
+      ],
       "reason": "Teachers page not available",
       "review": true
     },
@@ -229,7 +303,9 @@
       "file": "e2e/teacher-management.spec.ts",
       "line": 376,
       "title": "should delete teacher with confirmation",
-      "path": ["Teacher Management - Delete"],
+      "path": [
+        "Teacher Management - Delete"
+      ],
       "reason": "Teachers page not available",
       "review": true
     },
@@ -237,7 +313,9 @@
       "file": "e2e/teacher-management.spec.ts",
       "line": 451,
       "title": "should assign subjects to teacher",
-      "path": ["Teacher Management - Subject Assignment"],
+      "path": [
+        "Teacher Management - Subject Assignment"
+      ],
       "reason": "Teachers page not available",
       "review": true
     },
@@ -245,7 +323,9 @@
       "file": "e2e/teacher-management.spec.ts",
       "line": 511,
       "title": "should assign teacher to class",
-      "path": ["Teacher Management - Subject Assignment"],
+      "path": [
+        "Teacher Management - Subject Assignment"
+      ],
       "reason": "Teachers page not available",
       "review": true
     },
@@ -253,7 +333,9 @@
       "file": "e2e/teacher-management.spec.ts",
       "line": 567,
       "title": "should export teacher list to Excel",
-      "path": ["Teacher Management - Export"],
+      "path": [
+        "Teacher Management - Export"
+      ],
       "reason": "Teachers page not available",
       "review": true
     }
@@ -263,7 +345,9 @@
       "file": "e2e/attendance-module.spec.ts",
       "line": 147,
       "title": "should mark all students present (bulk action)",
-      "path": ["Attendance - Daily Marking"],
+      "path": [
+        "Attendance - Daily Marking"
+      ],
       "reason": "Bulk mark all not available",
       "review": true
     },
@@ -271,7 +355,9 @@
       "file": "e2e/attendance-module.spec.ts",
       "line": 185,
       "title": "should view attendance history for a class",
-      "path": ["Attendance - View Records"],
+      "path": [
+        "Attendance - View Records"
+      ],
       "reason": "Attendance history page not found",
       "review": true
     },
@@ -279,7 +365,9 @@
       "file": "e2e/attendance-module.spec.ts",
       "line": 214,
       "title": "should view attendance summary statistics",
-      "path": ["Attendance - View Records"],
+      "path": [
+        "Attendance - View Records"
+      ],
       "reason": "No summary statistics found",
       "review": true
     },
@@ -287,7 +375,9 @@
       "file": "e2e/attendance-module.spec.ts",
       "line": 252,
       "title": "should generate attendance report",
-      "path": ["Attendance - Reports"],
+      "path": [
+        "Attendance - Reports"
+      ],
       "reason": "Attendance reports page not found",
       "review": true
     },
@@ -295,15 +385,37 @@
       "file": "e2e/attendance-module.spec.ts",
       "line": 298,
       "title": "should export attendance report to Excel",
-      "path": ["Attendance - Reports"],
+      "path": [
+        "Attendance - Reports"
+      ],
       "reason": "Export button not found",
       "review": true
+    },
+    {
+      "file": "e2e/attendance-pattern.spec.ts",
+      "line": 151,
+      "title": "late three times in 30 days: the wali kelas and the guru BK see it, SD does not",
+      "path": [],
+      "reason": "the semester is too young for this test",
+      "review": false,
+      "optional": true
+    },
+    {
+      "file": "e2e/attendance-pattern.spec.ts",
+      "line": 194,
+      "title": "absent on 2 of 10 recorded days — Alpa and Sakit alike — is a pattern",
+      "path": [],
+      "reason": "the semester is too young for this test",
+      "review": false,
+      "optional": true
     },
     {
       "file": "e2e/auth.spec.ts",
       "line": 211,
       "title": "unit admin should have limited access",
-      "path": ["Role-based Access Control"],
+      "path": [
+        "Role-based Access Control"
+      ],
       "reason": "Unit admin credentials not available",
       "review": true
     },
@@ -319,7 +431,9 @@
       "file": "e2e/finance-management.spec.ts",
       "line": 134,
       "title": "should display invoice list",
-      "path": ["Finance - Invoice Management"],
+      "path": [
+        "Finance - Invoice Management"
+      ],
       "reason": "Finance invoices page not available",
       "review": true
     },
@@ -327,7 +441,9 @@
       "file": "e2e/finance-management.spec.ts",
       "line": 146,
       "title": "should generate bulk invoices",
-      "path": ["Finance - Invoice Management"],
+      "path": [
+        "Finance - Invoice Management"
+      ],
       "reason": "Finance invoices page not available",
       "review": true
     },
@@ -335,7 +451,9 @@
       "file": "e2e/finance-management.spec.ts",
       "line": 182,
       "title": "should view invoice detail",
-      "path": ["Finance - Invoice Management"],
+      "path": [
+        "Finance - Invoice Management"
+      ],
       "reason": "Finance invoices page not available",
       "review": true
     },
@@ -343,7 +461,9 @@
       "file": "e2e/finance-management.spec.ts",
       "line": 330,
       "title": "should display overdue payments",
-      "path": ["Finance - Payment Reminder"],
+      "path": [
+        "Finance - Payment Reminder"
+      ],
       "reason": "Finance reminders page not available",
       "review": true
     },
@@ -351,7 +471,9 @@
       "file": "e2e/finance-management.spec.ts",
       "line": 345,
       "title": "should send payment reminder",
-      "path": ["Finance - Payment Reminder"],
+      "path": [
+        "Finance - Payment Reminder"
+      ],
       "reason": "Finance reminders page not available",
       "review": true
     },
@@ -359,7 +481,9 @@
       "file": "e2e/integration-flows.spec.ts",
       "line": 284,
       "title": "complete PAUD assessment and generate report",
-      "path": ["Integration: PAUD Assessment → Report Generation"],
+      "path": [
+        "Integration: PAUD Assessment → Report Generation"
+      ],
       "reason": "PAUD assessment page not available",
       "review": true
     },
@@ -367,7 +491,9 @@
       "file": "e2e/laundry-status-flow.spec.ts",
       "line": 542,
       "title": "tarif yang dibuat di portal membawa pembayarannya ke akun unit usaha",
-      "path": ["Tarif laundry memakai akun unit usaha (R22.8)"],
+      "path": [
+        "Tarif laundry memakai akun unit usaha (R22.8)"
+      ],
       "reason": "one financial period per unit and day; the mobile project would race it",
       "review": false
     },
@@ -375,7 +501,9 @@
       "file": "e2e/muhadatsah.spec.ts",
       "line": 63,
       "title": "should allow navigation from list to detail",
-      "path": ["Muhadatsah - View & Evaluate"],
+      "path": [
+        "Muhadatsah - View & Evaluate"
+      ],
       "reason": "No muhadatsah sessions seeded to open",
       "review": true
     },
@@ -383,7 +511,9 @@
       "file": "e2e/staff-attendance.spec.ts",
       "line": 464,
       "title": "the teacher clocks out on screen, with the camera and the location",
-      "path": ["Absen Saya — a punch is recorded"],
+      "path": [
+        "Absen Saya — a punch is recorded"
+      ],
       "reason": "document.featurePolicy, read below, is Chromium's",
       "review": false
     },
@@ -391,7 +521,9 @@
       "file": "e2e/staff-attendance.spec.ts",
       "line": 570,
       "title": "the unit admin opens that punch's selfie and location",
-      "path": ["Absen Saya — a punch is recorded"],
+      "path": [
+        "Absen Saya — a punch is recorded"
+      ],
       "reason": "the punch with a camera photo is taken in chromium only",
       "review": false
     },
@@ -399,7 +531,9 @@
       "file": "e2e/staff-attendance.spec.ts",
       "line": 680,
       "title": "with the camera refused, a picked photo is re-encoded and flagged",
-      "path": ["Absen Saya — a photo picked from a file"],
+      "path": [
+        "Absen Saya — a photo picked from a file"
+      ],
       "reason": "a refused camera prompt is deterministic in chromium only",
       "review": false
     },
@@ -407,7 +541,9 @@
       "file": "e2e/student-management.spec.ts",
       "line": 162,
       "title": "should paginate through students",
-      "path": ["Student Management - List & View"],
+      "path": [
+        "Student Management - List & View"
+      ],
       "reason": "Pagination not available or only one page",
       "review": true
     },
@@ -415,7 +551,9 @@
       "file": "e2e/student-management.spec.ts",
       "line": 359,
       "title": "should edit student information",
-      "path": ["Student Management - Update"],
+      "path": [
+        "Student Management - Update"
+      ],
       "reason": "Edit button not found",
       "review": true
     },
@@ -423,7 +561,9 @@
       "file": "e2e/student-management.spec.ts",
       "line": 410,
       "title": "should delete student with confirmation",
-      "path": ["Student Management - Delete"],
+      "path": [
+        "Student Management - Delete"
+      ],
       "reason": "Delete button not found",
       "review": true
     },
@@ -431,7 +571,9 @@
       "file": "e2e/student-management.spec.ts",
       "line": 462,
       "title": "should export students data",
-      "path": ["Student Management - Export"],
+      "path": [
+        "Student Management - Export"
+      ],
       "reason": "Export button not found",
       "review": true
     },
@@ -439,7 +581,9 @@
       "file": "e2e/tahfidz-dashboard.spec.ts",
       "line": 148,
       "title": "should refresh data when refresh button clicked",
-      "path": ["Tahfidz Dashboard"],
+      "path": [
+        "Tahfidz Dashboard"
+      ],
       "reason": "Refresh button not found",
       "review": true
     },
@@ -447,7 +591,9 @@
       "file": "e2e/tahfidz-dashboard.spec.ts",
       "line": 223,
       "title": "should export dashboard data",
-      "path": ["Tahfidz Dashboard - Export & Print"],
+      "path": [
+        "Tahfidz Dashboard - Export & Print"
+      ],
       "reason": "Export button not found",
       "review": true
     },
@@ -455,7 +601,9 @@
       "file": "e2e/teacher-management.spec.ts",
       "line": 16,
       "title": "should display teacher list with correct columns",
-      "path": ["Teacher Management - List and View"],
+      "path": [
+        "Teacher Management - List and View"
+      ],
       "reason": "Teachers page not available",
       "review": true
     },
@@ -463,7 +611,9 @@
       "file": "e2e/teacher-management.spec.ts",
       "line": 52,
       "title": "should view teacher detail",
-      "path": ["Teacher Management - List and View"],
+      "path": [
+        "Teacher Management - List and View"
+      ],
       "reason": "Teachers page not available",
       "review": true
     },
@@ -471,7 +621,9 @@
       "file": "e2e/teacher-management.spec.ts",
       "line": 98,
       "title": "should search teachers",
-      "path": ["Teacher Management - List and View"],
+      "path": [
+        "Teacher Management - List and View"
+      ],
       "reason": "Teachers page not available",
       "review": true
     },
@@ -479,7 +631,9 @@
       "file": "e2e/teacher-management.spec.ts",
       "line": 145,
       "title": "should filter teachers by subject",
-      "path": ["Teacher Management - List and View"],
+      "path": [
+        "Teacher Management - List and View"
+      ],
       "reason": "Teachers page not available",
       "review": true
     },
@@ -487,7 +641,9 @@
       "file": "e2e/teacher-management.spec.ts",
       "line": 195,
       "title": "should create new teacher successfully",
-      "path": ["Teacher Management - Create"],
+      "path": [
+        "Teacher Management - Create"
+      ],
       "reason": "Teachers page not available",
       "review": true
     },
@@ -495,7 +651,9 @@
       "file": "e2e/teacher-management.spec.ts",
       "line": 264,
       "title": "should validate required fields",
-      "path": ["Teacher Management - Create"],
+      "path": [
+        "Teacher Management - Create"
+      ],
       "reason": "Teachers page not available",
       "review": true
     },
@@ -503,7 +661,9 @@
       "file": "e2e/teacher-management.spec.ts",
       "line": 296,
       "title": "should validate email format",
-      "path": ["Teacher Management - Create"],
+      "path": [
+        "Teacher Management - Create"
+      ],
       "reason": "Teachers page not available",
       "review": true
     },
@@ -511,7 +671,9 @@
       "file": "e2e/teacher-management.spec.ts",
       "line": 331,
       "title": "should update teacher information",
-      "path": ["Teacher Management - Update"],
+      "path": [
+        "Teacher Management - Update"
+      ],
       "reason": "Teachers page not available",
       "review": true
     },
@@ -519,7 +681,9 @@
       "file": "e2e/teacher-management.spec.ts",
       "line": 376,
       "title": "should delete teacher with confirmation",
-      "path": ["Teacher Management - Delete"],
+      "path": [
+        "Teacher Management - Delete"
+      ],
       "reason": "Teachers page not available",
       "review": true
     },
@@ -527,7 +691,9 @@
       "file": "e2e/teacher-management.spec.ts",
       "line": 451,
       "title": "should assign subjects to teacher",
-      "path": ["Teacher Management - Subject Assignment"],
+      "path": [
+        "Teacher Management - Subject Assignment"
+      ],
       "reason": "Teachers page not available",
       "review": true
     },
@@ -535,7 +701,9 @@
       "file": "e2e/teacher-management.spec.ts",
       "line": 511,
       "title": "should assign teacher to class",
-      "path": ["Teacher Management - Subject Assignment"],
+      "path": [
+        "Teacher Management - Subject Assignment"
+      ],
       "reason": "Teachers page not available",
       "review": true
     },
@@ -543,7 +711,9 @@
       "file": "e2e/teacher-management.spec.ts",
       "line": 567,
       "title": "should export teacher list to Excel",
-      "path": ["Teacher Management - Export"],
+      "path": [
+        "Teacher Management - Export"
+      ],
       "reason": "Teachers page not available",
       "review": true
     }
@@ -553,7 +723,9 @@
       "file": "e2e/attendance-module.spec.ts",
       "line": 147,
       "title": "should mark all students present (bulk action)",
-      "path": ["Attendance - Daily Marking"],
+      "path": [
+        "Attendance - Daily Marking"
+      ],
       "reason": "Bulk mark all not available",
       "review": true
     },
@@ -561,7 +733,9 @@
       "file": "e2e/attendance-module.spec.ts",
       "line": 185,
       "title": "should view attendance history for a class",
-      "path": ["Attendance - View Records"],
+      "path": [
+        "Attendance - View Records"
+      ],
       "reason": "Attendance history page not found",
       "review": true
     },
@@ -569,7 +743,9 @@
       "file": "e2e/attendance-module.spec.ts",
       "line": 214,
       "title": "should view attendance summary statistics",
-      "path": ["Attendance - View Records"],
+      "path": [
+        "Attendance - View Records"
+      ],
       "reason": "No summary statistics found",
       "review": true
     },
@@ -577,7 +753,9 @@
       "file": "e2e/attendance-module.spec.ts",
       "line": 252,
       "title": "should generate attendance report",
-      "path": ["Attendance - Reports"],
+      "path": [
+        "Attendance - Reports"
+      ],
       "reason": "Attendance reports page not found",
       "review": true
     },
@@ -585,15 +763,37 @@
       "file": "e2e/attendance-module.spec.ts",
       "line": 298,
       "title": "should export attendance report to Excel",
-      "path": ["Attendance - Reports"],
+      "path": [
+        "Attendance - Reports"
+      ],
       "reason": "Export button not found",
       "review": true
+    },
+    {
+      "file": "e2e/attendance-pattern.spec.ts",
+      "line": 151,
+      "title": "late three times in 30 days: the wali kelas and the guru BK see it, SD does not",
+      "path": [],
+      "reason": "the semester is too young for this test",
+      "review": false,
+      "optional": true
+    },
+    {
+      "file": "e2e/attendance-pattern.spec.ts",
+      "line": 194,
+      "title": "absent on 2 of 10 recorded days — Alpa and Sakit alike — is a pattern",
+      "path": [],
+      "reason": "the semester is too young for this test",
+      "review": false,
+      "optional": true
     },
     {
       "file": "e2e/auth.spec.ts",
       "line": 211,
       "title": "unit admin should have limited access",
-      "path": ["Role-based Access Control"],
+      "path": [
+        "Role-based Access Control"
+      ],
       "reason": "Unit admin credentials not available",
       "review": true
     },
@@ -601,7 +801,9 @@
       "file": "e2e/class-management.spec.ts",
       "line": 77,
       "title": "should filter classes by grade level",
-      "path": ["Class Management - List and View"],
+      "path": [
+        "Class Management - List and View"
+      ],
       "reason": "Classes page not available",
       "review": true
     },
@@ -609,7 +811,9 @@
       "file": "e2e/class-management.spec.ts",
       "line": 251,
       "title": "should validate required fields",
-      "path": ["Class Management - Create and Update"],
+      "path": [
+        "Class Management - Create and Update"
+      ],
       "reason": "Classes page not available",
       "review": true
     },
@@ -617,7 +821,9 @@
       "file": "e2e/class-management.spec.ts",
       "line": 385,
       "title": "should view class schedule",
-      "path": ["Class Management - Schedule"],
+      "path": [
+        "Class Management - Schedule"
+      ],
       "reason": "Classes page not available",
       "review": true
     },
@@ -633,7 +839,9 @@
       "file": "e2e/finance-management.spec.ts",
       "line": 17,
       "title": "should display payment list",
-      "path": ["Finance - Payment Management"],
+      "path": [
+        "Finance - Payment Management"
+      ],
       "reason": "Finance payments page not available",
       "review": true
     },
@@ -641,7 +849,9 @@
       "file": "e2e/finance-management.spec.ts",
       "line": 134,
       "title": "should display invoice list",
-      "path": ["Finance - Invoice Management"],
+      "path": [
+        "Finance - Invoice Management"
+      ],
       "reason": "Finance invoices page not available",
       "review": true
     },
@@ -649,7 +859,9 @@
       "file": "e2e/finance-management.spec.ts",
       "line": 146,
       "title": "should generate bulk invoices",
-      "path": ["Finance - Invoice Management"],
+      "path": [
+        "Finance - Invoice Management"
+      ],
       "reason": "Finance invoices page not available",
       "review": true
     },
@@ -657,7 +869,9 @@
       "file": "e2e/finance-management.spec.ts",
       "line": 182,
       "title": "should view invoice detail",
-      "path": ["Finance - Invoice Management"],
+      "path": [
+        "Finance - Invoice Management"
+      ],
       "reason": "Finance invoices page not available",
       "review": true
     },
@@ -665,7 +879,9 @@
       "file": "e2e/finance-management.spec.ts",
       "line": 330,
       "title": "should display overdue payments",
-      "path": ["Finance - Payment Reminder"],
+      "path": [
+        "Finance - Payment Reminder"
+      ],
       "reason": "Finance reminders page not available",
       "review": true
     },
@@ -673,7 +889,9 @@
       "file": "e2e/finance-management.spec.ts",
       "line": 345,
       "title": "should send payment reminder",
-      "path": ["Finance - Payment Reminder"],
+      "path": [
+        "Finance - Payment Reminder"
+      ],
       "reason": "Finance reminders page not available",
       "review": true
     },
@@ -681,7 +899,9 @@
       "file": "e2e/integration-flows.spec.ts",
       "line": 284,
       "title": "complete PAUD assessment and generate report",
-      "path": ["Integration: PAUD Assessment → Report Generation"],
+      "path": [
+        "Integration: PAUD Assessment → Report Generation"
+      ],
       "reason": "PAUD assessment page not available",
       "review": true
     },
@@ -689,7 +909,9 @@
       "file": "e2e/laundry-status-flow.spec.ts",
       "line": 542,
       "title": "tarif yang dibuat di portal membawa pembayarannya ke akun unit usaha",
-      "path": ["Tarif laundry memakai akun unit usaha (R22.8)"],
+      "path": [
+        "Tarif laundry memakai akun unit usaha (R22.8)"
+      ],
       "reason": "one financial period per unit and day; the mobile project would race it",
       "review": false
     },
@@ -697,7 +919,9 @@
       "file": "e2e/muhadatsah.spec.ts",
       "line": 63,
       "title": "should allow navigation from list to detail",
-      "path": ["Muhadatsah - View & Evaluate"],
+      "path": [
+        "Muhadatsah - View & Evaluate"
+      ],
       "reason": "No muhadatsah sessions seeded to open",
       "review": true
     },
@@ -705,7 +929,9 @@
       "file": "e2e/staff-attendance.spec.ts",
       "line": 464,
       "title": "the teacher clocks out on screen, with the camera and the location",
-      "path": ["Absen Saya — a punch is recorded"],
+      "path": [
+        "Absen Saya — a punch is recorded"
+      ],
       "reason": "document.featurePolicy, read below, is Chromium's",
       "review": false
     },
@@ -713,7 +939,9 @@
       "file": "e2e/staff-attendance.spec.ts",
       "line": 570,
       "title": "the unit admin opens that punch's selfie and location",
-      "path": ["Absen Saya — a punch is recorded"],
+      "path": [
+        "Absen Saya — a punch is recorded"
+      ],
       "reason": "the punch with a camera photo is taken in chromium only",
       "review": false
     },
@@ -721,7 +949,9 @@
       "file": "e2e/staff-attendance.spec.ts",
       "line": 680,
       "title": "with the camera refused, a picked photo is re-encoded and flagged",
-      "path": ["Absen Saya — a photo picked from a file"],
+      "path": [
+        "Absen Saya — a photo picked from a file"
+      ],
       "reason": "a refused camera prompt is deterministic in chromium only",
       "review": false
     },
@@ -729,7 +959,9 @@
       "file": "e2e/student-management.spec.ts",
       "line": 162,
       "title": "should paginate through students",
-      "path": ["Student Management - List & View"],
+      "path": [
+        "Student Management - List & View"
+      ],
       "reason": "Pagination not available or only one page",
       "review": true
     },
@@ -737,7 +969,9 @@
       "file": "e2e/student-management.spec.ts",
       "line": 359,
       "title": "should edit student information",
-      "path": ["Student Management - Update"],
+      "path": [
+        "Student Management - Update"
+      ],
       "reason": "Edit button not found",
       "review": true
     },
@@ -745,7 +979,9 @@
       "file": "e2e/student-management.spec.ts",
       "line": 410,
       "title": "should delete student with confirmation",
-      "path": ["Student Management - Delete"],
+      "path": [
+        "Student Management - Delete"
+      ],
       "reason": "Delete button not found",
       "review": true
     },
@@ -753,7 +989,9 @@
       "file": "e2e/student-management.spec.ts",
       "line": 462,
       "title": "should export students data",
-      "path": ["Student Management - Export"],
+      "path": [
+        "Student Management - Export"
+      ],
       "reason": "Export button not found",
       "review": true
     },
@@ -761,7 +999,9 @@
       "file": "e2e/tahfidz-dashboard.spec.ts",
       "line": 148,
       "title": "should refresh data when refresh button clicked",
-      "path": ["Tahfidz Dashboard"],
+      "path": [
+        "Tahfidz Dashboard"
+      ],
       "reason": "Refresh button not found",
       "review": true
     },
@@ -769,7 +1009,9 @@
       "file": "e2e/tahfidz-dashboard.spec.ts",
       "line": 223,
       "title": "should export dashboard data",
-      "path": ["Tahfidz Dashboard - Export & Print"],
+      "path": [
+        "Tahfidz Dashboard - Export & Print"
+      ],
       "reason": "Export button not found",
       "review": true
     },
@@ -777,7 +1019,9 @@
       "file": "e2e/teacher-management.spec.ts",
       "line": 16,
       "title": "should display teacher list with correct columns",
-      "path": ["Teacher Management - List and View"],
+      "path": [
+        "Teacher Management - List and View"
+      ],
       "reason": "Teachers page not available",
       "review": true
     },
@@ -785,7 +1029,9 @@
       "file": "e2e/teacher-management.spec.ts",
       "line": 52,
       "title": "should view teacher detail",
-      "path": ["Teacher Management - List and View"],
+      "path": [
+        "Teacher Management - List and View"
+      ],
       "reason": "Teachers page not available",
       "review": true
     },
@@ -793,7 +1039,9 @@
       "file": "e2e/teacher-management.spec.ts",
       "line": 98,
       "title": "should search teachers",
-      "path": ["Teacher Management - List and View"],
+      "path": [
+        "Teacher Management - List and View"
+      ],
       "reason": "Teachers page not available",
       "review": true
     },
@@ -801,7 +1049,9 @@
       "file": "e2e/teacher-management.spec.ts",
       "line": 145,
       "title": "should filter teachers by subject",
-      "path": ["Teacher Management - List and View"],
+      "path": [
+        "Teacher Management - List and View"
+      ],
       "reason": "Teachers page not available",
       "review": true
     },
@@ -809,7 +1059,9 @@
       "file": "e2e/teacher-management.spec.ts",
       "line": 195,
       "title": "should create new teacher successfully",
-      "path": ["Teacher Management - Create"],
+      "path": [
+        "Teacher Management - Create"
+      ],
       "reason": "Teachers page not available",
       "review": true
     },
@@ -817,7 +1069,9 @@
       "file": "e2e/teacher-management.spec.ts",
       "line": 264,
       "title": "should validate required fields",
-      "path": ["Teacher Management - Create"],
+      "path": [
+        "Teacher Management - Create"
+      ],
       "reason": "Teachers page not available",
       "review": true
     },
@@ -825,7 +1079,9 @@
       "file": "e2e/teacher-management.spec.ts",
       "line": 296,
       "title": "should validate email format",
-      "path": ["Teacher Management - Create"],
+      "path": [
+        "Teacher Management - Create"
+      ],
       "reason": "Teachers page not available",
       "review": true
     },
@@ -833,7 +1089,9 @@
       "file": "e2e/teacher-management.spec.ts",
       "line": 331,
       "title": "should update teacher information",
-      "path": ["Teacher Management - Update"],
+      "path": [
+        "Teacher Management - Update"
+      ],
       "reason": "Teachers page not available",
       "review": true
     },
@@ -841,7 +1099,9 @@
       "file": "e2e/teacher-management.spec.ts",
       "line": 376,
       "title": "should delete teacher with confirmation",
-      "path": ["Teacher Management - Delete"],
+      "path": [
+        "Teacher Management - Delete"
+      ],
       "reason": "Teachers page not available",
       "review": true
     },
@@ -849,7 +1109,9 @@
       "file": "e2e/teacher-management.spec.ts",
       "line": 451,
       "title": "should assign subjects to teacher",
-      "path": ["Teacher Management - Subject Assignment"],
+      "path": [
+        "Teacher Management - Subject Assignment"
+      ],
       "reason": "Teachers page not available",
       "review": true
     },
@@ -857,7 +1119,9 @@
       "file": "e2e/teacher-management.spec.ts",
       "line": 511,
       "title": "should assign teacher to class",
-      "path": ["Teacher Management - Subject Assignment"],
+      "path": [
+        "Teacher Management - Subject Assignment"
+      ],
       "reason": "Teachers page not available",
       "review": true
     },
@@ -865,7 +1129,9 @@
       "file": "e2e/teacher-management.spec.ts",
       "line": 567,
       "title": "should export teacher list to Excel",
-      "path": ["Teacher Management - Export"],
+      "path": [
+        "Teacher Management - Export"
+      ],
       "reason": "Teachers page not available",
       "review": true
     }

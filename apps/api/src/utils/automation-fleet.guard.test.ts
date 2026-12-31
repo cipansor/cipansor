@@ -2105,16 +2105,20 @@ describe('fleet contracts', () => {
       expect(wf, file).toContain('github.token');
       expect(wf, file).not.toContain('CIPANSOR_BOT_TOKEN');
     }
-    // e2e-tests.yml comments the report from a `pull_request` event: it prefers
-    // the bot token but must keep the Actions-token fallback for fork PRs,
-    // where repository secrets are not delivered. Its `scope` job still reads
-    // state with the Actions token, so check the comment step, not the file.
+    // e2e-tests.yml is the exception, and it must stay one: it runs on
+    // `pull_request`, where every step executes the pull request's own
+    // revision. A bot PAT in that job is a PAT the author can read and use
+    // elsewhere without ever touching repository secrets (CWE-522), so the
+    // comment is posted with the run-scoped Actions token and the bot
+    // attribution lives in the comment body. This reverses the earlier rule
+    // ("prefers the bot token"), which was wrong for a workflow that runs
+    // untrusted code.
     const e2e = read(join(WORKFLOWS, 'e2e-tests.yml'));
     const start = e2e.indexOf('name: Comment PR with test results');
     const end = e2e.indexOf('e2e-cross-browser:', start);
     const commentStep = e2e.slice(start, end === -1 ? undefined : end);
-    expect(commentStep).toContain('secrets.CIPANSOR_BOT_TOKEN || github.token');
-    expect(commentStep).not.toMatch(/GH_TOKEN:\s*\$\{\{\s*github\.token\s*\}\}/);
+    expect(commentStep).toContain('GH_TOKEN: ${{ github.token }}');
+    expect(e2e).not.toContain('CIPANSOR_BOT_TOKEN');
   });
 
   it('has the label guard read the whole event, not a truncated one', () => {

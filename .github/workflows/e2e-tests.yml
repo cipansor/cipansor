@@ -249,13 +249,19 @@ jobs:
         # Cosmetic PR comment — never let it fail the gate (e.g. when an earlier
         # step failed and no report was produced). One comment per PR: the
         # marker is looked up and PATCHed instead of stacking a new comment on
-        # every run. GH_TOKEN prefers the cipansor-bot token (the pattern in
-        # docs-drift.yml, issue-claim.yml and acknowledge.yml), so the comment
-        # is attributed to the bot rather than github-actions.
+        # every run.
+        #
+        # GH_TOKEN is the run-scoped github.token, never the bot PAT: a
+        # `pull_request` run executes the pull request's own revision, so any
+        # secret in this job's environment is readable by the code under
+        # review — a PR author would get the bot token without ever touching
+        # repository secrets (CWE-522). Bot attribution lives in the comment
+        # body ("Dibuat oleh agen AI (cipansor-bot)"), and
+        # `e2e-report.test.ts` fails if a bot secret appears in this workflow.
         if: ${{ always() && github.event_name == 'pull_request' }}
         continue-on-error: true
         env:
-          GH_TOKEN: ${{ secrets.CIPANSOR_BOT_TOKEN || github.token }}
+          GH_TOKEN: ${{ github.token }}
           REPO: ${{ github.repository }}
           PR: ${{ github.event.pull_request.number }}
         run: |

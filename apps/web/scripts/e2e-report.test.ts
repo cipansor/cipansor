@@ -11,6 +11,7 @@ import {
 import { dirname, join, resolve } from "node:path";
 import {
   MARKER,
+  RATCHET_PROJECTS,
   buildBaseline,
   collectSkipped,
   compare,
@@ -227,6 +228,121 @@ describe("e2e-report skip ratchet", () => {
     expect(next.firefox).toHaveLength(1);
   });
 
+  it("does not judge a baseline entry of a spec this run never executed", () => {
+    // `--update-baseline` after a single spec used to drop every other spec of
+    // that browser, and the next full run then reported the old skips as new.
+    const cbt = { ...skippedTest, file: "e2e/cbt.spec.ts", title: "cbt skip" };
+    const partial = buildBaseline(makeReport([skippedTest]), {
+      chromium: [skippedTest, cbt].map((test) => ({
+        file: test.file,
+        line: test.line,
+        title: test.title,
+        path: [],
+        reason: "fake media device is Chromium-only",
+        review: false,
+      })),
+    });
+
+    expect(partial.chromium.map((entry) => entry.file)).toEqual([
+      "e2e/cbt.spec.ts",
+      "e2e/example.spec.ts",
+    ]);
+
+    // And the run that covered only the example spec cannot call the CBT
+    // entry stale.
+    const analysis = compare(makeReport([skippedTest]), partial);
+    expect(analysis.stale).toEqual([]);
+    expect(analysis.violations).toEqual([]);
+  });
+
+  it("leaves a project outside the gate unchecked instead of failing it", () => {
+    // `test:e2e` runs mobile-safari too, and its capability skips are pinned
+    // nowhere: the ratchet covers the three CI projects only.
+    const mobile = {
+      ...skippedTest,
+      project: "mobile-safari",
+      title: "recorder needs Chromium",
+    };
+    const analysis = compare(makeReport([skippedTest, mobile]), baselineFor());
+
+    expect(RATCHET_PROJECTS).toEqual(["chromium", "firefox", "webkit"]);
+    expect(analysis.unchecked).toEqual(["mobile-safari"]);
+    expect(analysis.newSkips).toEqual([]);
+    expect(analysis.violations).toEqual([]);
+
+    const body = renderComment(analysis);
+    expect(body).toContain("tidak diratakan: mobile-safari");
+  });
+
+  it("accepts a calendar-dependent skip either way, and only for its reason", () => {
+    const seasonal: FixtureTest = {
+      file: "e2e/attendance-pattern.spec.ts",
+      line: 151,
+      title: "late three times in 30 days",
+      status: "skipped",
+      annotations: [
+        {
+          type: "skip",
+          description: "the semester is too young for this test",
+        },
+      ],
+    };
+    const pinned = {
+      chromium: [
+        {
+          file: seasonal.file,
+          line: seasonal.line,
+          title: seasonal.title,
+          path: [],
+          reason: "the semester is too young for this test",
+          review: false,
+          optional: true,
+        },
+      ],
+    };
+
+    // Skipped: pinned, so no violation.
+    expect(compare(makeReport([seasonal]), pinned).violations).toEqual([]);
+
+    // Running again: not stale, so the entry survives the semester rollover.
+    const running = compare(
+      makeReport([{ ...seasonal, status: "expected", annotations: [] }]),
+      pinned,
+    );
+    expect(running.stale).toEqual([]);
+
+    // A different skip on the same test is not covered by the exception.
+    const different = compare(
+      makeReport([
+        {
+          ...seasonal,
+          annotations: [
+            { type: "skip", description: "Teachers page not available" },
+          ],
+        },
+      ]),
+      pinned,
+    );
+    expect(different.newSkips.map((test) => test.title)).toEqual([
+      "late three times in 30 days",
+    ]);
+
+    // The flag is only honoured for a conditional reason: pinned with any
+    // other reason it is a plain entry, so it must shrink like the rest.
+    const permanent = {
+      chromium: [
+        { ...pinned.chromium[0], reason: "Teachers page not available" },
+      ],
+    };
+    const stillRunning = compare(
+      makeReport([{ ...seasonal, status: "expected", annotations: [] }]),
+      permanent,
+    );
+    expect(stillRunning.stale.map((entry) => entry.title)).toEqual([
+      "late three times in 30 days",
+    ]);
+  });
+
   it("separates capability guards from skips that hide a missing surface", () => {
     expect(isReviewReason("fake media device is Chromium-only")).toBe(false);
     expect(
@@ -317,6 +433,18 @@ describe("e2e-report skip ratchet", () => {
       expect(entry.reason.trim(), JSON.stringify(entry)).not.toBe("");
       expect(typeof entry.review, JSON.stringify(entry)).toBe("boolean");
     }
+
+    // Only the two attendance-pattern tests may be skipped on some runs: the
+    // exception is the calendar, not a convenience for any other test.
+    const optional = entries.filter((entry: any) => entry.optional === true);
+    expect([...new Set(optional.map((entry: any) => entry.title))]).toEqual([
+      "late three times in 30 days: the wali kelas and the guru BK see it, SD does not",
+      "absent on 2 of 10 recorded days — Alpa and Sakit alike — is a pattern",
+    ]);
+    for (const entry of optional) {
+      expect(entry.reason).toBe("the semester is too young for this test");
+      expect(entry.file).toBe("e2e/attendance-pattern.spec.ts");
+    }
   });
 });
 
@@ -330,16 +458,23 @@ describe("e2e-report workflow", () => {
     expect(workflow).not.toContain("daun/playwright-report-comment");
   });
 
-  it("comments with the cipansor-bot token through gh, updating one comment", () => {
-    expect(workflow).toContain(
-      "GH_TOKEN: ${{ secrets.CIPANSOR_BOT_TOKEN || github.token }}",
-    );
+  it("comments through gh with the run-scoped token, updating one comment", () => {
+    expect(workflow).toContain("GH_TOKEN: ${{ github.token }}");
     expect(workflow).toContain(
       "node apps/web/scripts/e2e-report.mjs --comment",
     );
     expect(workflow).toContain("gh pr comment");
     expect(workflow).toContain("issues/comments/$id");
     expect(workflow).toContain("-X PATCH");
+  });
+
+  it("never hands a bot secret to the revision under review", () => {
+    // The workflow runs on `pull_request`, so every step executes the pull
+    // request's own code: a secret in the environment is a secret the author
+    // can read and use elsewhere (CWE-522). The bot PAT may only appear in a
+    // workflow that runs trusted code (base branch / workflow_run).
+    expect(workflow).not.toContain("CIPANSOR_BOT_TOKEN");
+    expect(workflow).not.toMatch(/GH_TOKEN:\s*\$\{\{\s*secrets\./);
   });
 
   it("keeps the cosmetic comment step from failing the gate", () => {

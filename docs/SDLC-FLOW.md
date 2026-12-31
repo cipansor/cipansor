@@ -911,9 +911,17 @@ _menulis_ artefak tidak pernah menjadi akun yang _menyetujuinya_.
   secret hilang, armada tetap jalan tetapi tulisannya kembali anonim, tanpa
   error yang terlihat. Tiga suite yang **memverifikasi**, bukan
   berbicara, tetap memakai token Actions: `issue-label-sync.yml` menerbitkan
-  check-run, dan `ci.yml`/`e2e-tests.yml`/`deploy-*` hanya membaca status —
-  selain itu PR dari fork tidak bisa melihat secret repositori, jadi jalur
-  `pull_request` harus tetap bisa berjalan tanpa PAT.
+  check-run, dan `ci.yml`/`deploy-*` hanya membaca status — selain itu PR dari
+  fork tidak bisa melihat secret repositori, jadi jalur `pull_request` harus
+  tetap bisa berjalan tanpa PAT.
+- **`e2e-tests.yml` adalah pengecualian yang disengaja: ia berkomentar, tetapi
+  memakai `github.token`, bukan PAT bot.** Workflow itu berjalan pada
+  `pull_request`, dan setiap langkahnya menjalankan revisi PR yang belum
+  ditinjau; PAT di lingkungan job semacam itu adalah PAT yang bisa dibaca dan
+  dipakai penulis PR tanpa pernah menyentuh secret repositori (CWE-522).
+  Atribusi bot ada di badan komentar ("Dibuat oleh agen AI (cipansor-bot)"),
+  dan `automation-fleet.guard.test.ts` gagal bila nama secret bot muncul lagi
+  di berkas itu.
 - `Gerbang tinjau PR` adalah satu-satunya automation yang boleh `APPROVE`. Ia
   berjalan sebagai `cipansor-bot`, identitas yang berbeda dari penulis
   `adminypc`, sehingga GitHub menerima approval-nya; bot yang menyetujui PR yang
