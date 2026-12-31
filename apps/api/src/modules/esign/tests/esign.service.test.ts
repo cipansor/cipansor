@@ -31,6 +31,7 @@ const { emitMock, compareMock } = vi.hoisted(() => ({
 vi.mock('../../../lib/prisma', () => ({
   prisma: {
     $executeRaw: vi.fn(),
+    $queryRaw: vi.fn(),
     userSigningKey: {
       findUnique: vi.fn(),
       create: vi.fn(),
@@ -53,6 +54,7 @@ vi.mock('../../../lib/prisma', () => ({
     letterSignature: {
       create: vi.fn(),
       update: vi.fn(),
+      updateMany: vi.fn(),
       findUnique: vi.fn(),
       findMany: vi.fn(),
       findFirst: vi.fn(),
@@ -150,6 +152,10 @@ beforeEach(() => {
   // tersendiri di bawah, dan menuntut setiap uji lain menyiapkannya hanya
   // membuat semuanya menguji dua hal sekaligus.
   vi.mocked(prisma.userIdentity.findUnique).mockResolvedValue(verifiedIdentity() as any);
+  // The revocation update is conditional on `revokedAt: null`; one row is the
+  // normal case unless a test stages the second official losing the race.
+  vi.mocked(prisma.letterSignature.updateMany).mockResolvedValue({ count: 1 });
+  vi.mocked(prisma.$queryRaw).mockResolvedValue([] as never);
 });
 
 /**
@@ -1412,6 +1418,7 @@ describe('mencabut naskah dinas', () => {
   }
 
   beforeEach(() => {
+    vi.mocked(prisma.letterSignature.updateMany).mockResolvedValue({ count: 1 });
     vi.mocked(prisma.letterSignature.update).mockResolvedValue({
       id: 'sig-1',
       revokedAt: new Date(),
@@ -1427,8 +1434,8 @@ describe('mencabut naskah dinas', () => {
 
     await EsignService.revokeLetterSignature('letter-1', SIGNER, REASON, PASS);
 
-    expect(prisma.letterSignature.update).toHaveBeenCalledWith({
-      where: { id: 'sig-1' },
+    expect(prisma.letterSignature.updateMany).toHaveBeenCalledWith({
+      where: { id: 'sig-1', revokedAt: null },
       data: expect.objectContaining({
         revokedAt: expect.any(Date),
         revokedReason: REASON,
@@ -1436,6 +1443,24 @@ describe('mencabut naskah dinas', () => {
         revokedByRoleCode: 'YAYASAN_KETUA',
       }),
     });
+  });
+
+  /**
+   * Dua pejabat dapat lolos pemeriksaan sebelum derivasi selesai. Yang kalah
+   * balapan tidak boleh menimpa waktu, alasan, dan nama pencabut pertama.
+   */
+  it('pencabutan kedua tidak menimpa catatan pencabut pertama', async () => {
+    vi.mocked(prisma.letter.findUnique).mockResolvedValue(signedLetter() as any);
+    vi.mocked(prisma.userSigningKey.findUnique).mockResolvedValue(revokerKey('pengawas-1') as any);
+    // The row is no longer `revokedAt: null` by the time this update runs.
+    vi.mocked(prisma.letterSignature.updateMany).mockResolvedValue({ count: 0 });
+
+    await expect(
+      EsignService.revokeLetterSignature('letter-1', PENGAWAS, REASON, PASS)
+    ).rejects.toThrow(/sudah dicabut/i);
+
+    expect(prisma.letterFlowEvent.create).not.toHaveBeenCalled();
+    expect(prisma.auditLog.create).not.toHaveBeenCalled();
   });
 
   /**
@@ -1452,7 +1477,7 @@ describe('mencabut naskah dinas', () => {
     expect(prisma.userSigningKey.findUnique).toHaveBeenCalledWith({
       where: { userId: 'pengawas-1' },
     });
-    expect(prisma.letterSignature.update).toHaveBeenCalled();
+    expect(prisma.letterSignature.updateMany).toHaveBeenCalled();
   });
 
   /**
@@ -1492,7 +1517,7 @@ describe('mencabut naskah dinas', () => {
       EsignService.revokeLetterSignature('letter-1', SIGNER, REASON, 'passphrase-yang-salah')
     ).rejects.toThrow(/Passphrase/i);
 
-    expect(prisma.letterSignature.update).not.toHaveBeenCalled();
+    expect(prisma.letterSignature.updateMany).not.toHaveBeenCalled();
     expect(prisma.userSigningKey.update).toHaveBeenCalledWith({
       where: { id: 'key-ketua' },
       data: expect.objectContaining({ failedAttempts: 1 }),
@@ -1506,7 +1531,7 @@ describe('mencabut naskah dinas', () => {
 
     await EsignService.revokeLetterSignature('letter-1', SIGNER, REASON, PASS);
 
-    const written = vi.mocked(prisma.letterSignature.update).mock.calls[0][0] as any;
+    const written = vi.mocked(prisma.letterSignature.updateMany).mock.calls[0][0] as any;
     expect(written.data.revocationSignature).toEqual(expect.any(String));
     expect(written.data.revocationDigest).toMatch(/^[0-9a-f]{64}$/);
     expect(written.data.revocationPublicKey).toBe(key.publicKey);
@@ -1533,7 +1558,7 @@ describe('mencabut naskah dinas', () => {
     vi.mocked(prisma.userSigningKey.findUnique).mockResolvedValue(revokerKey('ketua') as any);
 
     await EsignService.revokeLetterSignature('letter-1', SIGNER, REASON, PASS);
-    const written = vi.mocked(prisma.letterSignature.update).mock.calls[0][0] as any;
+    const written = vi.mocked(prisma.letterSignature.updateMany).mock.calls[0][0] as any;
 
     expect(
       verifyRevocation(
@@ -1743,5 +1768,79 @@ describe('antrean pengajuan kunci', () => {
         where: { status: 'PENDING', user: { deletedAt: null } },
       })
     );
+  });
+});
+
+/**
+ * Aktivasi kunci: satu kunci aktif per pengguna, juga ketika dua tab
+ * mengaktifkannya hampir bersamaan.
+ *
+ * Derivasi scrypt berjalan sebelum transaksi, jadi kedua permintaan dapat
+ * membaca "belum ada kunci aktif" sebelum salah satunya menyimpan. Yang
+ * menutup celah itu adalah kunci baris pengguna di dalam transaksi: tanpa
+ * itu, aktivasi kedua mengarsipkan kunci yang baru terbit dan passphrase
+ * pertama berhenti berlaku tanpa penolakan apa pun.
+ */
+describe('aktivasi kunci', () => {
+  let stored: any = null;
+
+  beforeEach(() => {
+    stored = null;
+    vi.mocked(prisma.signingKeyRequest.findFirst).mockResolvedValue({
+      id: 'req-1',
+      userId: 'ketua',
+      status: 'APPROVED',
+      kind: 'ENROLLMENT',
+      decidedById: 'super-admin',
+      decidedAt: new Date('2026-11-01T00:00:00.000Z'),
+      grantedDays: 365,
+    } as any);
+    vi.mocked(prisma.userSigningKey.findUnique).mockImplementation((async () => stored) as any);
+    vi.mocked(prisma.userSigningKey.create).mockImplementation((async ({ data }: any) => {
+      stored = { id: 'key-new', revokedAt: null, ...data };
+      return stored;
+    }) as any);
+    vi.mocked(prisma.userSigningKey.deleteMany).mockImplementation((async () => {
+      stored = null;
+      return { count: 1 };
+    }) as any);
+    vi.mocked(prisma.signingKeyStatusRecord.upsert).mockResolvedValue({} as any);
+
+    // The row lock is what serializes the two transactions; the mock runs the
+    // callbacks one after the other, as PostgreSQL would for the same user.
+    const queue: Promise<unknown>[] = [];
+    vi.mocked(prisma.$transaction).mockImplementation(((cb: any) => {
+      const run = (queue[queue.length - 1] ?? Promise.resolve()).then(() => cb(prisma));
+      queue.push(run.catch(() => {}));
+      return run;
+    }) as any);
+  });
+
+  it('menyimpan satu kunci saja saat dua aktivasi berjalan bersamaan', async () => {
+    const [first, second] = await Promise.allSettled([
+      EsignService.activateKey('ketua', PASS),
+      EsignService.activateKey('ketua', 'kalimat-sandi-kedua-2026'),
+    ]);
+
+    const outcomes = [first, second];
+    expect(outcomes.filter((o) => o.status === 'fulfilled')).toHaveLength(1);
+    const rejected = outcomes.filter((o) => o.status === 'rejected') as PromiseRejectedResult[];
+    expect(rejected).toHaveLength(1);
+    expect(rejected[0].reason.message).toMatch(/sudah memiliki kunci tanda tangan yang aktif/i);
+
+    // Hanya kunci pemenang yang tersimpan, dan kunci itu tidak diarsipkan.
+    expect(prisma.userSigningKey.create).toHaveBeenCalledTimes(1);
+    expect(stored?.id).toBe('key-new');
+    expect(prisma.signingKeyStatusRecord.upsert).not.toHaveBeenCalled();
+  });
+
+  it('mengunci baris pengguna sebelum membaca ulang status kunci', async () => {
+    await EsignService.activateKey('ketua', PASS);
+
+    const statements = vi
+      .mocked(prisma.$queryRaw)
+      .mock.calls.map((call) => (call[0] as unknown as string[]).join(''));
+    expect(statements.join(' ')).toContain('SELECT id FROM "users"');
+    expect(statements.join(' ')).toContain('FOR UPDATE');
   });
 });
