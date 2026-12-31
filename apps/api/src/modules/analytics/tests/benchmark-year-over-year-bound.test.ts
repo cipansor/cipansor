@@ -71,18 +71,27 @@ describe('year-over-year comparison bounds the whole WIB calendar year', () => {
     expect(onNewYearsEve >= gte && onNewYearsEve <= lte).toBe(true);
   });
 
-  it('keeps the @db.Date attendance window covering 1 January and 31 December', async () => {
+  it('bounds the @db.Date attendance window by stored days, so 31 December falls in one year only', async () => {
     vi.useFakeTimers({ toFake: ['Date'] });
     vi.setSystemTime(new Date('2026-11-30T02:00:00.000Z'));
 
     await getYearOverYearComparison(UNIT.id);
 
     const attendance = bounds(prismaMock.attendance.groupBy);
-    const { gte, lte } = attendance[1].date;
-    // Attendance.date stores a calendar day at UTC midnight, which stays inside
-    // the WIB-day window on both edges.
-    expect(new Date('2025-01-01T00:00:00.000Z') >= gte).toBe(true);
-    expect(new Date('2025-12-31T00:00:00.000Z') <= lte).toBe(true);
+    expect(attendance).toHaveLength(2);
+    // A WIB instant bound would reach the column as the previous UTC day: the
+    // current window opened on 2025-12-31 and the previous one closed on it.
+    expect(attendance[0].date.gte.toISOString()).toBe('2026-01-01T00:00:00.000Z');
+    expect(attendance[0].date.lte.toISOString()).toBe('2026-11-30T00:00:00.000Z');
+    expect(attendance[1].date.gte.toISOString()).toBe('2025-01-01T00:00:00.000Z');
+    expect(attendance[1].date.lte.toISOString()).toBe('2025-12-31T00:00:00.000Z');
+
+    // The one day that used to land in both years belongs to the previous one.
+    const newYearsEve = new Date('2025-12-31T00:00:00.000Z');
+    const { gte: prevStart, lte: prevEnd } = attendance[1].date;
+    const { gte: currentStart } = attendance[0].date;
+    expect(newYearsEve >= prevStart && newYearsEve <= prevEnd).toBe(true);
+    expect(newYearsEve >= currentStart).toBe(false);
   });
 
   it('uses the WIB year during the first hours of 1 January, not the UTC year', async () => {
