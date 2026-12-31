@@ -440,8 +440,14 @@ test.describe("Kalender Akademik — hapus satu kemunculan atau seluruh rangkaia
       await expect(singleDialog).toHaveCount(0);
       expect(await remaining(session, title)).toHaveLength(2);
 
-      // The whole series.
-      await rows.first().getByRole("button").last().click({ force: true });
+      // The whole series. `force` skips actionability, so a click that lands
+      // on the closing overlay opens nothing; retry until the menu is there.
+      await expect(async () => {
+        await rows.first().getByRole("button").last().click({ force: true });
+        await expect(page.getByRole("menuitem", { name: /Hapus/ })).toBeVisible(
+          { timeout: 2_000 },
+        );
+      }).toPass({ timeout: 20_000 });
       await page.getByRole("menuitem", { name: /Hapus/ }).click();
       const seriesDialog = page.getByRole("alertdialog");
       await seriesDialog.getByLabel(/Seluruh rangkaian/).check();

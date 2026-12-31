@@ -23,6 +23,7 @@ import {
   type AuthSession,
 } from "./helpers/auth-api";
 import { isProductionApi } from "./helpers/api-env";
+import { waitForLoadingComplete } from "./helpers/page-helpers";
 import { DEMO_ACCOUNTS } from "../../../packages/shared/src/types/demo-accounts";
 
 function byRole(roleCode: string) {
@@ -144,6 +145,9 @@ test.describe("Asrama — tambah, kamar, penghuni, hapus", () => {
   test("adds a kamar and changes its capacity", async ({ page }) => {
     await signIn(page, "SMPIT_ADMIN");
     await page.goto(`/dormitories/${dormitoryId}`);
+    // Clicking before hydration finds the button but not its handler, so the
+    // dialog never opens and the "Kapasitas" field times out.
+    await waitForLoadingComplete(page);
 
     await page.getByRole("button", { name: "Tambah Kamar" }).click();
     let dialog = page.getByRole("dialog");

@@ -71,7 +71,10 @@ export async function waitForToast(
   const semua = page.locator(`[data-sonner-toast][data-type="${type}"]`);
   const toast = message ? semua.filter({ hasText: message }) : semua;
 
-  await expect(toast.first()).toBeVisible({ timeout: 5000 });
+  // 10s, not 5: WebKit and Firefox can take longer than 5s to answer a save
+  // and then paint the toast (student-management's update flaked on exactly
+  // that), and a flake fails the CI run now.
+  await expect(toast.first()).toBeVisible({ timeout: 10000 });
   return toast;
 }
 
