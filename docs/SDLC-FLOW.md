@@ -746,7 +746,7 @@ issue`, dan approval tetap milik `Gerbang tinjau PR`.
 
 ## Rantai pasok CI
 
-Tiga aturan menjaga rantai pasok CI; ketiganya ditegakkan mesin, jadi
+Empat aturan menjaga rantai pasok CI; keempatnya ditegakkan mesin, jadi
 pelanggarannya memerahkan job **Tests** — bukan sekadar konvensi.
 
 - **Action dipaku ke commit SHA penuh.** Setiap `uses:` pihak ketiga di
@@ -775,6 +775,20 @@ pelanggarannya memerahkan job **Tests** — bukan sekadar konvensi.
   Batas bawah boleh berbentuk rentang (`>=3.22.1 <4`); penjaga membaca batas
   bawahnya saja, karena batas atas adalah pernyataan pemanggil bahwa lini mayor
   paket itu tidak boleh berpindah.
+- **Image yang dikirim dipaku ke digest.** Tiga `FROM` yang membangun artifact
+  (`apps/api/Dockerfile`, `apps/web/Dockerfile`,
+  `deploy/azure/nginx/Dockerfile`) dan dua image service di `docker-compose.yml`
+  (`db`, `redis`) memakai bentuk `image:tag@sha256:<64 hex>` — digest **index**
+  multi-arch, bukan digest manifest satu arsitektur. Tag tetap ditulis di
+  samping digest karena Dependabot membacanya untuk tahu rilis mana yang harus
+  digerakkan; digest tanpa tag tidak dihitung sebagai pin. Alasannya sama
+  dengan Action: tag dapat digeser, sehingga image yang dibangun minggu depan
+  bukan image yang diuji minggu ini, dan tidak ada bedanya di diff mana pun
+  (#1170). Service container workflow CI dan E2E sengaja **tetap tag**: image
+  itu bukan bagian artifact yang dikirim, dan Dependabot tidak menggerakkan
+  digest yang ditulis di berkas workflow. Penjaganya
+  `apps/api/src/utils/image-pinning.guard.test.ts`; ia mengabaikan `FROM <stage>`
+  (rujukan stage build, bukan image) dan baris `# syntax=docker/dockerfile:1`.
 - **Image PostgreSQL di CI/E2E = image di `docker-compose.yml`.** Service
   container `postgres` di `.github/workflows/ci.yml` dan
   `.github/workflows/e2e-tests.yml` harus memakai tag yang sama dengan
