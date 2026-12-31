@@ -342,12 +342,50 @@ def find_bot_comment(api, repo: str, number, marker: str) -> int | None:
     return None
 
 
-def linked_issues(api, repo: str, number) -> set[int]:
-    """Issue yang benar-benar ditutup PR ini (`Fixes/Closes/Resolves #n`).
+CLOSING_QUERY = """
+query($owner: String!, $name: String!, $number: Int!) {
+  repository(owner: $owner, name: $name) {
+    pullRequest(number: $number) {
+      closingIssuesReferences(first: 100) {
+        nodes { number repository { nameWithOwner } }
+      }
+    }
+  }
+}
+"""
 
-    Aturan yang sama dengan `Issue label sync`; `Refs #n` tidak menutup apa pun,
-    jadi label prioritas tidak boleh dikirim ke sana.
+
+def linked_issues(api, repo: str, number) -> set[int]:
+    """Issue yang benar-benar ditutup PR ini.
+
+    Sumbernya `closingIssuesReferences`, sama seperti `issue-label-sync.sh`:
+    daftar itu memuat `Fixes/Closes/Resolves #n` di deskripsi DAN tautan panel
+    Development yang tidak menyebut kata penutup. Membaca deskripsi saja akan
+    menolak tautan panel yang sah. Bila GraphQL gagal, deskripsi dipakai sebagai
+    cadangan — run tidak boleh batal hanya karena satu kueri.
     """
+    owner, name = repo.split("/", 1)
+    try:
+        data = api(
+            "POST",
+            "/graphql",
+            {"query": CLOSING_QUERY, "variables": {"owner": owner, "name": name, "number": number}},
+        )
+        nodes = (
+            ((data or {}).get("data") or {})
+            .get("repository", {})
+            .get("pullRequest", {})
+            .get("closingIssuesReferences", {})
+            .get("nodes")
+        )
+        if nodes is not None:
+            return {
+                node["number"]
+                for node in nodes
+                if (node.get("repository") or {}).get("nameWithOwner") == repo
+            }
+    except SystemExit:
+        pass
     pull = api("GET", f"/repos/{repo}/pulls/{number}") or {}
     return {int(found) for found in CLOSING_RE.findall(pull.get("body") or "")}
 
@@ -362,6 +400,19 @@ def preflight(api, repo: str, number, sha: str | None, result: dict) -> None:
         if not sha:
             raise SystemExit("hasil.tinjauan: SHA yang ditinjau tidak diketahui")
         api("GET", f"/repos/{repo}/commits/{sha}")
+    label = result.get("label") or {}
+    if "ready" in label.get("tambah", []):
+        # `ready` beside `question`/`blocked` is a defect `label-guard.sh`
+        # revokes — and it revokes whatever it sees, so a result that adds
+        # `ready` without removing the conflict loses `ready` for good.
+        issue = api("GET", f"/repos/{repo}/issues/{number}") or {}
+        held = {(entry.get("name") or "") for entry in issue.get("labels") or []}
+        left = held & {"question", "blocked"} - set(label.get("hapus", []))
+        if left:
+            raise SystemExit(
+                f"hasil.label: `ready` tidak boleh bersama {sorted(left)}; "
+                "cabut dulu lewat label.hapus"
+            )
     if result.get("lain"):
         allowed = linked_issues(api, repo, number)
         for entry in result["lain"]:
@@ -382,14 +433,6 @@ def apply_result(api, repo: str, number, sha: str | None, result: dict) -> list[
         api("POST", f"{base}/reactions", {"content": result["reaksi"]})
         done.append(f"reaksi {result['reaksi']}")
 
-    label = result.get("label") or {}
-    for name in label.get("tambah", []):
-        api("POST", f"{base}/labels", {"labels": [name]})
-        done.append(f"label +{name}")
-    for name in label.get("hapus", []):
-        api("DELETE", f"{base}/labels/{urllib.parse.quote(name)}")
-        done.append(f"label -{name}")
-
     komentar = result.get("komentar")
     if komentar:
         existing = find_bot_comment(api, repo, number, komentar["penanda"])
@@ -407,6 +450,17 @@ def apply_result(api, repo: str, number, sha: str | None, result: dict) -> list[
     if result.get("tutup"):
         api("PATCH", base, {"state": "closed"})
         done.append("issue ditutup")
+
+    # Removals land before additions, and the body before both: `label-guard.sh`
+    # acts on the labels it reads when a label is added, so `question` must be
+    # gone before `ready` appears.
+    label = result.get("label") or {}
+    for name in label.get("hapus", []):
+        api("DELETE", f"{base}/labels/{urllib.parse.quote(name)}")
+        done.append(f"label -{name}")
+    for name in label.get("tambah", []):
+        api("POST", f"{base}/labels", {"labels": [name]})
+        done.append(f"label +{name}")
 
     for entry in result.get("lain") or []:
         linked_base = f"/repos/{repo}/issues/{entry['nomor']}"

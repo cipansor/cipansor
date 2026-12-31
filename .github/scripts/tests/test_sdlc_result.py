@@ -19,19 +19,25 @@ from test_sdlc_agent import sdlc
 class Recorder:
     """`api(method, path, body)` yang mencatat panggilan dan menjawab dari tabel."""
 
-    def __init__(self, routes=None):
+    def __init__(self, routes=None, graphql=None):
         self.calls = []
         self.routes = routes or {}
+        self.graphql = graphql
 
     def __call__(self, method, path, body=None):
         self.calls.append((method, path, body))
+        if path == "/graphql":
+            if isinstance(self.graphql, BaseException):
+                raise self.graphql
+            return self.graphql or {}
         for prefix, value in self.routes.items():
             if path.startswith(prefix) and method == "GET":
                 return value
         return {}
 
     def writes(self):
-        return [call for call in self.calls if call[0] != "GET"]
+        # GraphQL here is a read: `closingIssuesReferences` changes nothing.
+        return [c for c in self.calls if c[0] != "GET" and c[1] != "/graphql"]
 
 
 class ValidateTest(unittest.TestCase):
@@ -132,11 +138,13 @@ class ApplyTest(unittest.TestCase):
             None,
             {"label": {"tambah": ["bug"], "hapus": ["priority:low"]}},
         )
+        # Removals land first: `label-guard.sh` acts on the labels it reads
+        # when one is added, so a conflicting label must be gone already.
         self.assertEqual(
             api.writes(),
             [
-                ("POST", "/repos/cipansor/cipansor/issues/7/labels", {"labels": ["bug"]}),
                 ("DELETE", "/repos/cipansor/cipansor/issues/7/labels/priority%3Alow", None),
+                ("POST", "/repos/cipansor/cipansor/issues/7/labels", {"labels": ["bug"]}),
             ],
         )
 
@@ -173,6 +181,62 @@ class ApplyTest(unittest.TestCase):
             ],
         )
 
+    def _issue_with(self, *names):
+        return Recorder(
+            routes={
+                "/repos/cipansor/cipansor/issues/7": {
+                    "labels": [{"name": name} for name in names]
+                }
+            }
+        )
+
+    def test_ready_is_refused_while_a_conflict_is_still_held(self):
+        # `label-guard.sh` revokes `ready` when it sits beside `question`, and
+        # nothing re-adds it: the result must remove the conflict in the same
+        # breath, or not ask for `ready` at all.
+        api = self._issue_with("question")
+        with self.assertRaises(SystemExit):
+            sdlc.apply_result(api, "cipansor/cipansor", 7, None, {"label": {"tambah": ["ready"]}})
+        self.assertEqual(api.writes(), [])
+
+    def test_ready_is_allowed_when_the_conflict_is_removed(self):
+        api = self._issue_with("question")
+        sdlc.apply_result(
+            api,
+            "cipansor/cipansor",
+            7,
+            None,
+            {"label": {"tambah": ["ready"], "hapus": ["question"]}},
+        )
+        self.assertEqual(
+            api.writes(),
+            [
+                ("DELETE", "/repos/cipansor/cipansor/issues/7/labels/question", None),
+                ("POST", "/repos/cipansor/cipansor/issues/7/labels", {"labels": ["ready"]}),
+            ],
+        )
+
+    def test_the_summary_lands_before_the_labels(self):
+        api = self._issue_with("question")
+        sdlc.apply_result(
+            api,
+            "cipansor/cipansor",
+            7,
+            None,
+            {
+                "body": "ringkasan final",
+                "label": {"tambah": ["ready"], "hapus": ["question"]},
+            },
+        )
+        self.assertEqual(
+            api.writes(),
+            [
+                ("PATCH", "/repos/cipansor/cipansor/issues/7", {"body": "ringkasan final"}),
+                ("DELETE", "/repos/cipansor/cipansor/issues/7/labels/question", None),
+                ("POST", "/repos/cipansor/cipansor/issues/7/labels", {"labels": ["ready"]}),
+            ],
+        )
+
     def test_review_without_a_sha_is_refused(self):
         with self.assertRaises(SystemExit):
             sdlc.apply_result(
@@ -183,11 +247,51 @@ class ApplyTest(unittest.TestCase):
 class LinkedIssueTest(unittest.TestCase):
     """Koreksi prioritas pada issue tertaut, bukan pada PR yang ditinjau."""
 
-    def _api(self, body="Fixes #17\nRefs #18"):
-        return Recorder(routes={"/repos/cipansor/cipansor/pulls/42": {"body": body}})
+    @staticmethod
+    def _graphql(*numbers):
+        return {
+            "data": {
+                "repository": {
+                    "pullRequest": {
+                        "closingIssuesReferences": {
+                            "nodes": [
+                                {"number": n, "repository": {"nameWithOwner": "cipansor/cipansor"}}
+                                for n in numbers
+                            ]
+                        }
+                    }
+                }
+            }
+        }
+
+    def _api(self, body="Fixes #17", closing=(17,)):
+        return Recorder(
+            routes={"/repos/cipansor/cipansor/pulls/42": {"body": body}},
+            graphql=self._graphql(*closing),
+        )
 
     def test_only_closing_issues_are_linked(self):
         api = self._api()
+        self.assertEqual(sdlc.linked_issues(api, "cipansor/cipansor", 42), {17})
+
+    def test_a_development_panel_link_counts_without_a_keyword(self):
+        # `closingIssuesReferences` is what `issue-label-sync.sh` uses; a panel
+        # link closes the issue even when the description never says `Fixes`.
+        api = self._api(body="Menutup pekerjaan tahap dua.", closing=(17, 18))
+        self.assertEqual(sdlc.linked_issues(api, "cipansor/cipansor", 42), {17, 18})
+
+    def test_another_repository_is_not_linked(self):
+        graphql = self._graphql(17)
+        graphql["data"]["repository"]["pullRequest"]["closingIssuesReferences"]["nodes"].append(
+            {"number": 5, "repository": {"nameWithOwner": "other/repo"}}
+        )
+        self.assertEqual(sdlc.linked_issues(Recorder(graphql=graphql), "cipansor/cipansor", 42), {17})
+
+    def test_graphql_failure_falls_back_to_the_description(self):
+        api = Recorder(
+            routes={"/repos/cipansor/cipansor/pulls/42": {"body": "Fixes #17"}},
+            graphql=SystemExit("graphql down"),
+        )
         self.assertEqual(sdlc.linked_issues(api, "cipansor/cipansor", 42), {17})
 
     def test_priority_label_goes_to_the_linked_issue(self):

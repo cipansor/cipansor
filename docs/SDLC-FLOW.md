@@ -876,7 +876,12 @@ mengirimkannya dengan akun `cipansor-bot`. Review selalu dikaitkan ke
 di event (yang bisa lebih tua, atau tidak ada sama sekali pada `workflow_run`
 dan dispatch manual). Sebelum satu tulisan pun, runner memeriksa commit itu ada
 dan, untuk `lain` (koreksi prioritas issue tertaut), bahwa issue yang disebut
-benar-benar ditutup PR ini (`Fixes/Closes/Resolves #n`). Prompt tanpa
+benar-benar ditutup PR ini — dibaca dari `closingIssuesReferences`, sumber yang
+sama dengan `Issue label sync`, sehingga tautan panel Development ikut dihitung.
+Urutan tulisnya juga tetap: body, lalu pencabutan label, baru pemasangan label,
+supaya `label-guard.sh` tidak mencabut `ready` yang baru dipasang berdampingan
+dengan `question`; hasil yang memasang `ready` tanpa mencabut konfliknya ditolak
+sebelum ada yang dikirim. Prompt tanpa
 penanda tetap memakai mode lama (agen memegang tokennya sendiri), sehingga
 perubahan prompt di `cipansor/cipansor-bot` dan runner di sini bisa merge dalam
 urutan apa pun. Sebelum men-dispatch, status
