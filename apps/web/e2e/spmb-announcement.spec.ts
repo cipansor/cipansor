@@ -317,6 +317,45 @@ test.describe("Pengumuman SPMB di situs publik", () => {
     expect(hidden).toEqual([]);
   });
 
+  test("a click on a footer link beside the card still navigates", async ({
+    page,
+  }) => {
+    // A pointer press focuses its target before the button is released. The
+    // focus handler used to check only the vertical span, so a footer link
+    // level with the card but beside it was scrolled up under the pointer and
+    // the click landed on whatever replaced it (#1177). The unit column is
+    // beside the card at 1280 px, so this drives a real click on it.
+    test.setTimeout(60_000);
+    await page.setViewportSize({ width: 1280, height: 900 });
+    await arm(page);
+    await page.goto("/profil");
+    const dialog = page.getByTestId("spmb-announcement-dialog");
+    await expect(dialog).toBeVisible({ timeout: 10_000 });
+    const card = (await dialog.boundingBox())!;
+
+    // The lowest unit link: scrolling to the bottom leaves it inside the
+    // viewport with the card still open above it.
+    const link = page.locator('footer a[href^="/unit/"]').last();
+    await page.evaluate(() => window.scrollTo(0, document.body.scrollHeight));
+    const box = (await link.boundingBox())!;
+    if (box.y < card.y || box.y + box.height > card.y + card.height) {
+      await page.evaluate(
+        (delta) => window.scrollBy(0, delta),
+        box.y - (card.y + 8),
+      );
+    }
+
+    const aligned = (await link.boundingBox())!;
+    // Precondition: level with the card, but entirely beside it.
+    expect(aligned.y).toBeGreaterThanOrEqual(card.y);
+    expect(aligned.y).toBeLessThan(card.y + card.height);
+    expect(aligned.x).toBeGreaterThan(card.x + card.width);
+
+    const href = await link.getAttribute("href");
+    await link.click();
+    await expect(page).toHaveURL(new RegExp(`${href}$`));
+  });
+
   test("a Tab press on the page does not dismiss the dialog", async ({
     page,
   }) => {

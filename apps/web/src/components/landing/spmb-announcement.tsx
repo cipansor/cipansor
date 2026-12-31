@@ -141,6 +141,12 @@ function rememberShownThisVisit(periodId: string) {
  * event and once in the next frame, because an engine may scroll the element
  * into view only after dispatching the event; the second run is a no-op when
  * the first one already cleared it.
+ *
+ * Focus a pointer press caused is left where the browser put it: the page is
+ * only moved when focus arrived by keyboard, because scrolling between
+ * `pointerdown` and `pointerup` takes the click away from the link that was
+ * pressed. A link beside the card (not under it) is never moved either — both
+ * axes must overlap before the page scrolls.
  */
 function useReserveBottom(
   open: boolean,
@@ -170,13 +176,34 @@ function useReserveBottom(
       if (card.contains(focused)) return;
       const box = card.getBoundingClientRect();
       const rect = focused.getBoundingClientRect();
-      const overlaps = rect.bottom > box.top && rect.top < box.bottom;
+      // Both axes: the footer's third column sits beside the card on a wide
+      // screen, so a purely vertical check scrolled a link that was never
+      // covered — under the pointer, before the click could land.
+      const overlaps =
+        rect.bottom > box.top &&
+        rect.top < box.bottom &&
+        rect.right > box.left &&
+        rect.left < box.right;
       if (!overlaps) return;
       window.scrollBy({ top: Math.ceil(rect.bottom - box.top) + 8 });
     };
 
+    // A pointer press focuses its target before the button is released. Moving
+    // the page under the pointer then hands the release to whatever slid into
+    // place, so a click on a partially visible link never reaches it. Focus a
+    // pointer caused is left where the browser put it; only keyboard focus is
+    // scrolled clear of the card.
+    let pointerFocus = false;
+    const onPointerDown = () => {
+      pointerFocus = true;
+    };
+    const onPointerUp = () => {
+      pointerFocus = false;
+    };
+
     let focusFrame = 0;
     const onFocusIn = () => {
+      if (pointerFocus) return;
       clearFocused();
       window.cancelAnimationFrame(focusFrame);
       focusFrame = window.requestAnimationFrame(clearFocused);
@@ -184,11 +211,17 @@ function useReserveBottom(
 
     const frame = window.requestAnimationFrame(apply);
     window.addEventListener("resize", apply);
+    document.addEventListener("pointerdown", onPointerDown, true);
+    document.addEventListener("pointerup", onPointerUp, true);
+    document.addEventListener("pointercancel", onPointerUp, true);
     document.addEventListener("focusin", onFocusIn);
     return () => {
       window.cancelAnimationFrame(frame);
       window.cancelAnimationFrame(focusFrame);
       window.removeEventListener("resize", apply);
+      document.removeEventListener("pointerdown", onPointerDown, true);
+      document.removeEventListener("pointerup", onPointerUp, true);
+      document.removeEventListener("pointercancel", onPointerUp, true);
       document.removeEventListener("focusin", onFocusIn);
       root.style.scrollPaddingBottom = before.scroll;
       body.style.paddingBottom = before.pad;

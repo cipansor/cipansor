@@ -510,17 +510,23 @@ describe("SpmbAnnouncement", () => {
  */
 describe("SpmbAnnouncement — keyboard focus stays clear of the card", () => {
   /** jsdom has no layout, so every rect is zero unless a test says otherwise. */
-  function stubRect(el: Element, top: number, bottom: number) {
+  function stubRect(
+    el: Element,
+    top: number,
+    bottom: number,
+    left = 0,
+    right = 200,
+  ) {
     Object.defineProperty(el, "getBoundingClientRect", {
       configurable: true,
       value: () => ({
         top,
         bottom,
-        left: 0,
-        right: 200,
-        width: 200,
+        left,
+        right,
+        width: right - left,
         height: bottom - top,
-        x: 0,
+        x: left,
         y: top,
         toJSON: () => ({}),
       }),
@@ -571,6 +577,55 @@ describe("SpmbAnnouncement — keyboard focus stays clear of the card", () => {
       link.focus();
       fireEvent.focusIn(link);
       expect(scrollBy).not.toHaveBeenCalled();
+    } finally {
+      link.remove();
+    }
+  });
+
+  it("leaves a focused link beside the card alone", () => {
+    // The footer's third column sits beside the card on a wide screen. A
+    // vertical-only check scrolled it under the pointer before the click
+    // landed, so the link never received the release (#1177).
+    const scrollBy = vi.fn();
+    vi.stubGlobal("scrollBy", scrollBy);
+    render(<SpmbAnnouncement locale="id" />);
+    act(() => {
+      vi.advanceTimersByTime(5000);
+    });
+    stubRect(screen.getByTestId("spmb-announcement-dialog"), 600, 800, 0, 384);
+    const link = outsideLink();
+    stubRect(link, 700, 720, 900, 1100);
+    try {
+      link.focus();
+      fireEvent.focusIn(link);
+      expect(scrollBy).not.toHaveBeenCalled();
+    } finally {
+      link.remove();
+    }
+  });
+
+  it("does not move the page when a pointer press focused the link", () => {
+    // A pointer press focuses its target before the button is released; moving
+    // the page then hands the release to whatever slid under the pointer.
+    const scrollBy = vi.fn();
+    vi.stubGlobal("scrollBy", scrollBy);
+    render(<SpmbAnnouncement locale="id" />);
+    act(() => {
+      vi.advanceTimersByTime(5000);
+    });
+    stubRect(screen.getByTestId("spmb-announcement-dialog"), 600, 800, 0, 384);
+    const link = outsideLink();
+    // Partly visible from the card's side, the case that used to scroll.
+    stubRect(link, 770, 790, 300, 500);
+    try {
+      fireEvent.pointerDown(link);
+      link.focus();
+      fireEvent.focusIn(link);
+      expect(scrollBy).not.toHaveBeenCalled();
+      // Keyboard focus after the release is scrolled clear again.
+      fireEvent.pointerUp(link);
+      fireEvent.focusIn(link);
+      expect(scrollBy).toHaveBeenCalled();
     } finally {
       link.remove();
     }
