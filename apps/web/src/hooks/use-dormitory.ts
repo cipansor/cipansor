@@ -219,6 +219,10 @@ export function useDeleteDormitory() {
  * The kamar of one asrama, with how many santri live in each. Until
  * 2026-09-26 this called `GET /dormitories/{id}/rooms`, which the API never
  * served: the asrama page's room list was always empty.
+ *
+ * `isActive` is not optional here: deleting a kamar only sets `isActive` to
+ * false, and the list answers every kamar when the filter is absent, so the
+ * deleted row stayed on the page.
  */
 export function useDormitoryRooms(dormitoryId: string) {
   return useQuery({
@@ -226,7 +230,9 @@ export function useDormitoryRooms(dormitoryId: string) {
     queryFn: async (): Promise<Room[]> => {
       const response = await api.get<{
         data: (Room & { _count?: { assignments: number } })[];
-      }>("/dormitories/rooms/list", { params: { dormitoryId, limit: 100 } });
+      }>("/dormitories/rooms/list", {
+        params: { dormitoryId, isActive: true, limit: 100 },
+      });
       return response.data.data.map(({ _count, ...room }) => ({
         ...room,
         currentOccupancy: _count?.assignments ?? 0,

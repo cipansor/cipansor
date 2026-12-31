@@ -151,6 +151,10 @@ test.describe("Asrama — tambah, kamar, penghuni, hapus", () => {
     await dialog.getByLabel("Kapasitas").fill("2");
     await dialog.getByRole("button", { name: "Simpan" }).click();
     await expect(page.getByText("Kamar ditambahkan")).toBeVisible();
+    // Radix keeps the closing dialog (and its overlay) in the DOM for the exit
+    // animation; a click that lands on the overlay closes the next dialog
+    // instead of opening it.
+    await expect(dialog).toHaveCount(0);
 
     const row = page.getByRole("row", { name: new RegExp(KAMAR) });
     await expect(
@@ -162,6 +166,7 @@ test.describe("Asrama — tambah, kamar, penghuni, hapus", () => {
     await dialog.getByLabel("Kapasitas").fill("1");
     await dialog.getByRole("button", { name: "Simpan" }).click();
     await expect(page.getByText("Kamar diperbarui")).toBeVisible();
+    await expect(dialog).toHaveCount(0);
     // Nama, Lantai, Kapasitas, Terisi
     await expect(row.getByRole("cell").nth(2)).toHaveText("1");
   });
