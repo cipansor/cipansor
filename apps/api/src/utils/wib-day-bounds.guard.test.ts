@@ -20,9 +20,10 @@ import { join, relative, resolve } from 'path';
  * `new Date(x.getFullYear(), x.getMonth() + i, …)` is the server's month, which
  * on a UTC container is still the previous month between 00:00 and 06:59 WIB
  * on the 1st — the finance cash-flow forecast labelled its first bucket with
- * the month that had just ended and dropped the last requested month (#1149).
- * `MONTH_GUARDED` pins the modules whose month arithmetic must come from
- * `wibMonthYear`/`wibMonthRange`.
+ * the month that had just ended and dropped the last requested month (#1149),
+ * and the homeroom class dashboard summarised the month that had just ended
+ * (#1198). `MONTH_GUARDED` pins the modules whose month arithmetic must come
+ * from `wibMonthYear`/`wibMonthRange`.
  *
  * This guard does not forbid the pattern everywhere — plenty of other modules
  * still shift an instant that way. It pins the modules where the bug lived, so
@@ -33,17 +34,20 @@ const API = resolve(__dirname, '..', '..');
 
 /** The files whose day bounds must be WIB: the dashboard module and its metrics,
  * the analytics module (dashboard card + parent activity chart), the calendar's
- * "today" reader, and the enhancement dashboard's quick stats. */
+ * "today" reader, the enhancement dashboard's quick stats, and the homeroom
+ * dashboard's 30/90-day windows. */
 const GUARDED = [
   'src/modules/dashboard',
   'src/lib/dashboard-metrics.ts',
   'src/modules/analytics',
   'src/modules/calendar',
   'src/modules/dashboard-enhancement',
+  'src/modules/homeroom',
 ];
 
-/** The files whose month buckets must be WIB: the finance cash-flow forecast. */
-const MONTH_GUARDED = ['src/modules/finance-enhancement'];
+/** The files whose month buckets must be WIB: the finance cash-flow forecast
+ * and the homeroom class dashboard. */
+const MONTH_GUARDED = ['src/modules/finance-enhancement', 'src/modules/homeroom'];
 
 function sourceFiles(path: string): string[] {
   const full = join(API, path);
