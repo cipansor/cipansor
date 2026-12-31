@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { existsSync, readFileSync } from 'node:fs';
+import { existsSync, readdirSync, readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { parse } from 'yaml';
 
@@ -23,8 +23,11 @@ import { parse } from 'yaml';
  *   - the absence of any Cloud dependency (`OPENHANDS_API_KEY`,
  *     `OpenHandsCloudWorkspace`) — a run that needs Cloud is the bug again;
  *   - the anti-loop condition, without which one triage spawns the next;
- *   - the retired Cloud dispatch: the triage bridge has no schedule left, and
- *     `pr-lifecycle` hands the gate no key, so neither can dispatch a run.
+ *   - the retired Cloud dispatch: no workflow holds an `OPENHANDS_API_KEY`, and
+ *     `pr-lifecycle` hands the gate an explicitly empty one;
+ *   - the triage lifecycle the Cloud bridge used to enforce (`ready`/
+ *     `in-progress` end the episode, a maintainer's `@cipansor-bot` mention is
+ *     the one way back in, a closed issue is never triaged).
  */
 
 const ROOT = resolve(__dirname, '..', '..', '..', '..');
@@ -47,7 +50,7 @@ type Job = {
 type Workflow = {
   on: Record<string, unknown>;
   permissions: Record<string, string>;
-  concurrency?: { group: string };
+  concurrency?: { group: string; 'cancel-in-progress'?: boolean };
   jobs: Record<string, Job>;
 };
 
@@ -208,12 +211,71 @@ describe('SDLC agent workflows', () => {
     expect(script).toContain('Batas kepercayaan');
   });
 
-  it('leaves no path that dispatches an OpenHands Cloud run', () => {
-    const bridge = workflow('issue-triage-bridge.yml');
-    expect(Object.keys(bridge.on)).not.toContain('schedule');
+  it('leaves no workflow holding an OpenHands Cloud key', () => {
+    // Every Cloud path is gone with the fleet: the bridge workflow and the
+    // bootstrap that archived its tarballs are deleted. `pr-lifecycle` keeps an
+    // explicitly empty key so its dispatch block stays inert and readable.
+    const offenders: string[] = [];
+    for (const file of readdirSync(WORKFLOWS)) {
+      if (!file.endsWith('.yml') && !file.endsWith('.yaml')) continue;
+      const text = readFileSync(resolve(WORKFLOWS, file), 'utf8');
+      for (const line of text.split('\n')) {
+        const trimmed = line.trim();
+        // A comment may name the key while explaining its absence.
+        if (trimmed.startsWith('#') || !trimmed.includes('OPENHANDS_API_KEY')) continue;
+        const inert = /OPENHANDS_API_KEY:\s*''\s*$/.test(trimmed);
+        if (!inert) offenders.push(`${file}: ${trimmed}`);
+      }
+    }
+    expect(offenders, 'no workflow may hold a Cloud key').toEqual([]);
+  });
 
-    const lifecycle = workflow('pr-lifecycle.yml');
-    const env = allSteps(lifecycle).find((step) => step.env)?.env ?? {};
-    expect(env.OPENHANDS_API_KEY).toBe('');
+  it('keeps the triage lifecycle the Cloud bridge used to enforce', () => {
+    // `issue-triage-bridge.sh` decided which activity re-opens triage:
+    // `ready`/`in-progress` end the episode, a maintainer's `@cipansor-bot`
+    // mention is the one way back in, a closed issue is never triaged, and the
+    // fleet's own account never re-triggers itself.
+    const triage = workflow('agent-triage.yml');
+    const on = triage.on as Record<string, { types?: string[] }>;
+    expect(on.issue_comment?.types).toEqual(['created']);
+    expect(on.issues?.types).toContain('opened');
+    expect(on.issues?.types).toContain('edited');
+    expect(on.issues?.types).not.toContain('labeled');
+
+    const condition = jobOf(triage, 'triage').if ?? '';
+    for (const fragment of [
+      'ready',
+      'in-progress',
+      '@cipansor-bot',
+      "state == 'open'",
+      'OWNER',
+      'MEMBER',
+      'COLLABORATOR',
+      'issue.pull_request == null',
+      'cipansor-bot',
+    ]) {
+      expect(condition, fragment).toContain(fragment);
+    }
+    // A burst of comments queues behind the running one instead of cancelling
+    // it, which is how the bridge's BURST_WINDOW collapsed the burst.
+    expect(triage.concurrency?.['cancel-in-progress']).toBe(false);
+    expect(triage.concurrency?.group).toContain('github.event.issue.number');
+  });
+
+  it('sends the label guard to the triage workflow, not the Cloud bridge', () => {
+    const guard = workflow('label-guard.yml');
+    const runs = allSteps(guard)
+      .map((step) => step.run ?? '')
+      .join('\n');
+    expect(runs).toContain('gh workflow run agent-triage.yml');
+    expect(runs).toContain('reason=relabel');
+    expect(runs).toContain('type-conflict');
+    expect(runs).not.toContain('issue-triage-bridge.sh');
+    // `github.token` cannot start another workflow, so the dispatch needs the
+    // bot's token and must not fall back.
+    for (const step of allSteps(guard)) {
+      if (!(step.run ?? '').includes('gh workflow run')) continue;
+      expect(step.env?.GH_TOKEN).toBe('${{ secrets.CIPANSOR_BOT_TOKEN }}');
+    }
   });
 });

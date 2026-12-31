@@ -164,12 +164,12 @@ pertentangan itu dilaporkan sebagai issue.
     layanan mati total, kehilangan/korupsi data, atau masalah keamanan/privacy
     yang aktif bisa dieksploitasi. Jangan menginflasi `critical`.
 19. **Triase ulang dipicu setelah automation lain menanggapi atau ada aktivitas
-    baru.** Sebuah jembatan deterministik
-    (`issue-triage-bridge.yml` + `.github/scripts/issue-triage-bridge.sh`)
-    mendispatch pemilik triase saat bot memasang label tipe/prioritas, saat
+    baru.** `agent-triage.yml` menjalankan agen triase di runner Actions saat
+    issue dibuka atau disunting, saat komentar baru tiba, dan saat
     **`label-guard` mencabut** label yang dipasang orang dan tak memasang
     penggantinya sehingga issue kehilangan tipe/prioritas (#838) — pemilik triase
-    dipanggil lewat mode `--relabel` di run yang sama, sebab pencabutannya
+    dipanggil lewat `gh workflow run agent-triage.yml -f reason=relabel` di run
+    yang sama, sebab pencabutannya
     memakai `GITHUB_TOKEN` otomatis dan GitHub tak memulai run untuk event yang
     dibuat token itu — saat **ada komentar baru** atau **body issue disunting**
     (sejak #1084 workflow-nya sendiri berlangganan `issue_comment.created` dan
@@ -325,7 +325,13 @@ repositori privat:
 | Situs menurun tanpa deploy                                                                                                  | Health check App Service + availability test                          | alert dari platform                                                                                                                                                                                  |
 | Anggaran terlampaui                                                                                                         | laporan pemakaian                                                     | automation berhenti; maintainer memutuskan                                                                                                                                                           |
 | Bot memicu dirinya sendiri                                                                                                  | guard penulis komentar pada setiap pemicu komentar                    | — (pencegahan)                                                                                                                                                                                       |
-| Issue mandek sebelum `ready` (pemilik label tak pernah dipanggil ulang, atau runnya mati) | jembatan triase (sweep per jam) + checkpoint hasil run di KV store | **otomatis**: `issue-triage-bridge.sh` men-dispatch `Triase issue` (SDLC 15) pada setiap aktivitas non-armada issue non-`ready`; run yang mati infrastruktur di-retry ke **issue yang sama** (checkpoint menyimpan nomor issue), dibatasi `ATTEMPT_MAX=3` (hitungan = field `attempt` di checkpoint) lalu dilaporkan `::warning::` — sisa ke maintainer. Batas itu memfinalkan **hanya slot run utama**; slot label/konflik yang tertunda tetap diproses, jadi label tak tertinggal salah. Sasaran dispatch manual deterministik: jembatan menulis `triage-target-<n>` + `dispatch_id`, lalu setelah `POST` memberi run id menulis mapping `triage-run-<run_id>`; runner (`main.py` di tarball) yang memegang `OPENHANDS_API_KEY` menunggu mapping run-nya sendiri, mengklaim target itu atomik dengan `if_version`, dan menambahkan blok `## Dispatch Target`; agent tidak membaca KV dan **fail closed** bila mapping/target/payload tidak ada. Klaim ditandai `completed_at` dengan CAS setelah percakapan (fallback TTL 1800 dtk), bukan dihapus; jembatan memverifikasi issue checkpoint memuat penanda triase dan me-retry run yang salah sasaran, dibatasi `ATTEMPT_MAX`. |
+| Issue mandek sebelum `ready` (pemilik label tak pernah dipanggil ulang, atau runnya mati) | `agent-triage.yml` (pemicu issue/komentar) — tidak ada sweep per jam lagi | **otomatis**: `agent-triage.yml` men-triase setiap aktivitas non-armada pada issue terbuka yang belum `ready`/`in-progress`; run yang mati infrastruktur di-retry ke **issue yang sama** (checkpoint menyimpan nomor issue), dibatasi `ATTEMPT_MAX=3` (hitungan = field `attempt` di checkpoint) lalu dilaporkan `::warning::` — sisa ke maintainer. Batas itu memfinalkan **hanya slot run utama**; slot label/konflik yang tertunda tetap diproses, jadi label tak tertinggal salah. Sasaran dispatch manual deterministik: jembatan menulis `triage-target-<n>` + `dispatch_id`, lalu setelah `POST` memberi run id menulis mapping `triage-run-<run_id>`; runner (`main.py` di tarball) yang memegang `OPENHANDS_API_KEY` menunggu mapping run-nya sendiri, mengklaim target itu atomik dengan `if_version`, dan menambahkan blok `## Dispatch Target`; agent tidak membaca KV dan **fail closed** bila mapping/target/payload tidak ada. Klaim ditandai `completed_at` dengan CAS setelah percakapan (fallback TTL 1800 dtk), bukan dihapus; jembatan memverifikasi issue checkpoint memuat penanda triase dan me-retry run yang salah sasaran, dibatasi `ATTEMPT_MAX`. |
+
+> **Catatan 2026-12-31.** Bagian di bawah ini mencatat cara kerja **era Cloud**
+> (target per-run di KV, klaim `if_version`, `OPENHANDS_API_KEY` di runner
+> tarball). Jalur itu sudah tidak berjalan: triase kini di `agent-triage.yml`
+> dan tidak ada proses yang membaca KV automation lagi. Bagian ini disimpan
+> sebagai riwayat keputusan, bukan panduan operasi.
 
 **Target per-run, anti-loop, dan verifikasi deploy (2026-12-01).** `POST /dispatch`
 tidak punya request body, jadi nomor issue di body dispatch tidak sampai ke run.
@@ -382,8 +388,9 @@ label, dan jalur komentar/suntingan menunggu selama penanda masih segar
 Karena `DEPLOY=true` manual, `scripts/verify-fleet-prompts.py` membaca balik
 prompt live dan gagal bila penanda wajib hilang **atau** bila prompt live tidak
 sama byte-per-byte dengan keluaran `scripts/deploy-sdlc-agents.py` (drift dua
-arah: repo tertinggal maupun live lebih baru); workflow
-`fleet-source-bootstrap` menjalankannya. Perbaikan jangka panjang tetap
+arah: repo tertinggal maupun live lebih baru); dulu workflow
+`fleet-source-bootstrap` menjalankannya, dan workflow itu ikut dihapus ketika
+armada pindah ke runner Actions. Perbaikan jangka panjang tetap
 `POST /dispatch` yang menerima body target (permintaan platform).
 
 ### Selisih dari keadaan sekarang
@@ -840,11 +847,27 @@ menjadi kontrak prompt itu.
 
 | Workflow           | Pemicu                                              | Tugas             |
 | ------------------ | --------------------------------------------------- | ----------------- |
-| `agent-triage.yml` | `issues: opened, edited, labeled` (aktor bukan bot) | `prompts/triase`  |
+| `agent-triage.yml` | `issues: opened, edited` dan `issue_comment: created` — aktor bukan bot, issue `open`, berhenti pada `ready`/`in-progress` kecuali mention `@cipansor-bot` oleh OWNER/MEMBER/COLLABORATOR; `workflow_dispatch` dari `label-guard.yml` (`reason=relabel`, `type-conflict:<label>`) | `prompts/triase` |
 | `agent-gate.yml`   | `pull_request_target`: reviewer `cipansor-bot` diminta, label `tinjau`, atau draf ditandai siap; `workflow_run` CI **dan** E2E selesai | `prompts/gerbang` |
 
 Keduanya `workflow_dispatch` juga, untuk memutar ulang satu sasaran dengan
 tangan.
+
+Aturan siklus hidup triase sama dengan bridge Cloud yang digantikan
+(`issue-triage-bridge.sh`, `is_maintainer_mention` dan `on_activity`): `ready`
+dan `in-progress` menutup episode triase sehingga komentar atau suntingan baru
+tidak memulainya lagi (#1083); satu-satunya jalan masuk kembali adalah mention
+`@cipansor-bot` oleh `OWNER`, `MEMBER`, atau `COLLABORATOR` di komentar yang
+memicu run; issue tertutup tidak pernah ditriase; `blocked` tetap ditriase
+(keputusan pemilik 2026-11-13); dan akun armada sendiri tidak memicu apa pun.
+`cancel-in-progress: false` menggantikan `BURST_WINDOW`: rentetan komentar
+mengantre, jadi satu issue menyusut jadi paling banyak satu run lanjutan.
+`label-guard.yml` tidak lagi memanggil jembatan Cloud; ia men-dispatch
+`agent-triage.yml` dengan `-f reason=…` (`relabel` atau
+`type-conflict:<label>`), memakai `CIPANSOR_BOT_TOKEN` tanpa fallback karena
+`GITHUB_TOKEN` tidak bisa memulai workflow lain. Runner menambahkan
+`- ikuti_skill: .claude/skills/triase-issue/SKILL.md` (atau `tinjau-pr`) ke blok
+`## Dispatch Target`, supaya agen mengikuti prosedur repo ini.
 
 Kelayakan ditinjau diputuskan `.github/scripts/gate-target.py` (diuji
 `tests/test_gate_target.py`): PR terbuka, bukan draf pada jalur otomatis, kepala
@@ -879,16 +902,26 @@ kunci proxy LLM OpenHands) dan opsional variabel `SDLC_LLM_MODEL` serta
 Yang **dipensiunkan** bersamaan dengan ini, supaya tidak ada jalur yang tetap
 men-dispatch run Cloud:
 
-- `issue-triage-bridge.yml` tinggal `workflow_dispatch` (cron dan pemicu issue
-  dicabut); skripnya tetap ada untuk diputar manual selama masa peralihan.
+- `issue-triage-bridge.yml` **dihapus**: triase, komentar, suntingan, dan
+  dispatch dari `label-guard.yml` semuanya dilayani `agent-triage.yml`. Skrip
+  `issue-triage-bridge.sh` tetap ada untuk pemakaian manual (`--purge-markers`
+  membersihkan komentar penanda lama), tetapi tidak lagi dipanggil workflow mana
+  pun.
+- `fleet-source-bootstrap.yml` **dihapus**: tugasnya memindahkan tarball dan
+  prompt dari API automation Cloud, dan sumber itu kini `cipansor/cipansor-bot`.
 - `pr-lifecycle.sh` tetap memutuskan kapan gerbang layak jalan dan tetap
   memasang komentar hasil CI, tetapi `OPENHANDS_API_KEY` tidak lagi diberikan,
   sehingga cabang dispatch-nya dilewati dengan pesan yang jelas.
 
-Mengembalikan jalur Cloud cukup dengan membalik dua hal: pasang lagi pemicu di
-`issue-triage-bridge.yml` (atau `gh workflow enable`), berikan
-`OPENHANDS_API_KEY` di `pr-lifecycle.yml`, lalu `enabled=true` pada automation
-Cloud-nya — setelah layanan automation terbukti sehat.
+Penjaga `sdlc-agent-workflows.guard.test.ts` memindai **semua** file di
+`.github/workflows/` dan gagal bila ada yang memegang `secrets.OPENHANDS_API_KEY`
+(satu-satunya yang boleh menyebutnya adalah `OPENHANDS_API_KEY: ''` di
+`pr-lifecycle.yml`).
+
+Mengembalikan jalur Cloud bukan lagi soal membalik satu tombol: kedua workflow
+Cloud sudah dihapus, jadi pemulihannya berarti mengembalikan berkasnya dari
+riwayat git, memberi `OPENHANDS_API_KEY`, lalu `enabled=true` pada automation
+Cloud-nya — dan hanya setelah layanan automation terbukti sehat.
 
 ## Armada terjadwal (cron cloud, WIB)
 

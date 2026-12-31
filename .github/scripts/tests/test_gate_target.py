@@ -114,6 +114,18 @@ class BotReviewTest(unittest.TestCase):
         self.assertFalse(gate.has_bot_review(api_from(routes(reviews=forged)), REPO, 7, SHA))
         self.assertTrue(gate.has_bot_review(api_from(routes(reviews=own)), REPO, 7, SHA))
 
+    def test_bot_review_without_marker_counts_by_commit_id(self):
+        # pr-lifecycle.sh treats `user.login == gate` and `commit_id == head` as
+        # reviewed, marker or not; the gate must agree or it reviews twice.
+        reviews = [{"user": {"login": gate.BOT_LOGIN}, "commit_id": SHA, "body": ""}]
+        self.assertTrue(gate.has_bot_review(api_from(routes(reviews=reviews)), REPO, 7, SHA))
+
+    def test_bot_review_of_another_commit_does_not_count(self):
+        reviews = [{"user": {"login": gate.BOT_LOGIN}, "commit_id": OTHER, "body": ""}]
+        self.assertFalse(
+            gate.has_bot_review(api_from(routes(reviews=reviews)), REPO, 7, SHA)
+        )
+
     def test_marker_for_another_commit_does_not_count(self):
         other = [
             {

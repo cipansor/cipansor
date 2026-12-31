@@ -11,22 +11,39 @@
 #
 # Prompt tetap milik cipansor/cipansor-bot (`prompts/triase.md`); runner hanya
 # menambahkan blok `## Dispatch Target` dan `## Event Payload` yang sudah
-# menjadi kontrak prompt itu.
+# menjadi kontrak prompt itu, plus rujukan skill repo (`.claude/skills/`).
 #
-# Anti-loop: label yang dipasang `cipansor-bot` sendiri (mis. `ready`,
-# `question`, `blocked`) tidak memicu triase ulang — tanpa itu, satu triase
-# akan melahirkan triase berikutnya tanpa henti. Perubahan label oleh manusia
-# tetap memicu, begitu pula issue baru dan suntingan oleh manusia.
+# Aturan siklus hidup sama dengan bridge Cloud yang digantikan
+# (`issue-triage-bridge.sh`, `is_maintainer_mention` dan `on_activity`):
+#   * issue baru, suntingan badan issue, dan komentar baru memicu triase;
+#   * issue tertutup tidak pernah ditriase;
+#   * `ready` dan `in-progress` menutup episode triase — komentar dan suntingan
+#     berikutnya tidak membukanya lagi (#1083);
+#   * satu-satunya jalan masuk kembali adalah mention `@cipansor-bot` oleh
+#     OWNER, MEMBER, atau COLLABORATOR di komentar yang memicu run ini;
+#   * `blocked` sengaja tidak menutup episode: itu keadaan yang dipasang orang,
+#     bukan akhir triase (keputusan pemilik 2026-11-13);
+#   * akun armada sendiri tidak pernah memicu triase ulang (anti-loop).
+#
+# `cancel-in-progress: false` menggantikan BURST_WINDOW bridge lama: rentetan
+# komentar tidak lagi dibatalkan di tengah, melainkan mengantre, sehingga satu
+# issue menyusut jadi paling banyak satu run lanjutan.
 name: SDLC agent · triase
 
 on:
   issues:
-    types: [opened, edited, labeled]
+    types: [opened, edited]
+  issue_comment:
+    types: [created]
   workflow_dispatch:
     inputs:
       issue:
         description: Nomor issue yang ditriase
         required: true
+        type: string
+      reason:
+        description: Alasan dispatch (relabel, type-conflict:<label>, …)
+        required: false
         type: string
 
 permissions:
@@ -36,13 +53,22 @@ permissions:
 
 concurrency:
   group: sdlc-triage-${{ github.event.issue.number || inputs.issue }}
-  cancel-in-progress: true
+  cancel-in-progress: false
 
 jobs:
   triage:
     if: >-
       github.event_name == 'workflow_dispatch' ||
-      (github.actor != 'cipansor-bot' && github.actor != 'github-actions[bot]')
+      (github.event.issue.pull_request == null &&
+       github.event.issue.state == 'open' &&
+       github.actor != 'cipansor-bot' &&
+       github.actor != 'github-actions[bot]' &&
+       ((!contains(github.event.issue.labels.*.name, 'ready') &&
+         !contains(github.event.issue.labels.*.name, 'in-progress')) ||
+        (github.event_name == 'issue_comment' &&
+         contains(fromJSON('["OWNER","MEMBER","COLLABORATOR"]'),
+                  github.event.comment.author_association) &&
+         contains(github.event.comment.body, '@cipansor-bot'))))
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     steps:
@@ -68,6 +94,7 @@ jobs:
         env:
           SDLC_TASK: triase
           SDLC_TARGET_NUMBER: ${{ inputs.issue }}
+          SDLC_REASON: ${{ inputs.reason }}
           LLM_API_KEY: ${{ secrets.LLM_API_KEY }}
           LLM_MODEL: ${{ vars.SDLC_LLM_MODEL }}
           LLM_BASE_URL: ${{ vars.SDLC_LLM_BASE_URL }}

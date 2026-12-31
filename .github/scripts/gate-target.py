@@ -68,11 +68,18 @@ def _reviews(api, repo: str, number) -> list[dict]:
 
 
 def has_bot_review(api, repo: str, number, sha: str) -> bool:
-    """True bila akun bot sendiri sudah meninjau commit itu."""
+    """True bila akun bot sendiri sudah meninjau commit itu.
+
+    Dua cara mengenalinya, sama seperti `pr-lifecycle.sh`: `commit_id` review
+    yang sama dengan kepala PR (review tanpa penanda pun dihitung), atau teks
+    penanda di badan review — penanda menjaga kasus review yang dikirim untuk
+    commit lain, dan `commit_id` menjaga review yang ditulis sebelum penanda
+    ada.
+    """
     marker = MARKER.format(pr=number, sha=sha)
     return any(
         (review.get("user") or {}).get("login") == BOT_LOGIN
-        and marker in (review.get("body") or "")
+        and (review.get("commit_id") == sha or marker in (review.get("body") or ""))
         for review in _reviews(api, repo, number)
     )
 

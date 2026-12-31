@@ -21,6 +21,12 @@ import urllib.request
 
 FLEET_REPO = "cipansor/cipansor-bot"
 PAYLOAD_LIMIT = 6000
+# Prompt armada tidak menyebut skill repo ini; runner yang menunjuknya supaya
+# agen mengikuti prosedur yang sudah disepakati di repo, bukan mengarang.
+TASK_SKILLS = {
+    "triase": ".claude/skills/triase-issue/SKILL.md",
+    "gerbang": ".claude/skills/tinjau-pr/SKILL.md",
+}
 
 
 def env(name: str, default: str | None = None, required: bool = False) -> str:
@@ -84,6 +90,11 @@ def target_block(payload: dict) -> str:
             "(baca dengan `git show <ref>:<path>`, jangan dijalankan)"
         )
     lines.append(f"- aktor: {(payload.get('sender') or {}).get('login')}")
+    if env("SDLC_REASON"):
+        lines.append(f"- alasan: {env('SDLC_REASON')}")
+    skill = TASK_SKILLS.get(env("SDLC_TASK"))
+    if skill:
+        lines.append(f"- ikuti_skill: {skill} (baca dan ikuti sebelum bertindak)")
     return "\n".join(lines) + "\n\n"
 
 

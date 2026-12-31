@@ -72,6 +72,42 @@ class TargetTest(unittest.TestCase):
         self.assertIn("kode_pr: FETCH_HEAD", block)
         self.assertIn("analisaperlengkapan", block)
 
+    def test_reason_is_carried(self):
+        payload = {
+            "repository": {"full_name": "cipansor/cipansor"},
+            "issue": {"number": 9},
+        }
+        with umock.patch.dict(
+            os.environ, {"SDLC_REASON": "type-conflict:enhancement"}, clear=True
+        ):
+            block = sdlc.target_block(payload)
+        self.assertIn("- alasan: type-conflict:enhancement", block)
+
+    def test_empty_reason_is_omitted(self):
+        payload = {
+            "repository": {"full_name": "cipansor/cipansor"},
+            "issue": {"number": 9},
+        }
+        with umock.patch.dict(os.environ, {"SDLC_REASON": ""}, clear=True):
+            block = sdlc.target_block(payload)
+        self.assertNotIn("alasan:", block)
+
+    def test_task_points_at_the_repo_skill(self):
+        payload = {
+            "repository": {"full_name": "cipansor/cipansor"},
+            "issue": {"number": 9},
+        }
+        with umock.patch.dict(os.environ, {"SDLC_TASK": "triase"}, clear=True):
+            self.assertIn(
+                ".claude/skills/triase-issue/SKILL.md", sdlc.target_block(payload)
+            )
+        with umock.patch.dict(os.environ, {"SDLC_TASK": "gerbang"}, clear=True):
+            self.assertIn(
+                ".claude/skills/tinjau-pr/SKILL.md", sdlc.target_block(payload)
+            )
+        with umock.patch.dict(os.environ, {"SDLC_TASK": "lain"}, clear=True):
+            self.assertNotIn("ikuti_skill", sdlc.target_block(payload))
+
     def test_no_target_means_no_block(self):
         with umock.patch.dict(os.environ, {}, clear=True):
             self.assertEqual(sdlc.target_block({}), "")

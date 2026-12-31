@@ -329,9 +329,9 @@ The deterministic consequences are GitHub Actions workflows
 `duplicate-sweep.yml`,
 `stale-sweep.yml`, `docs-drift.yml`, `label-guard.yml`,
 `basmalah.yml`,
-`acknowledge.yml`, `issue-triage-bridge.yml`, `lifecycle-cleanup.yml`), not automations: they must fire every time and cost
+`acknowledge.yml`, `agent-triage.yml`, `lifecycle-cleanup.yml`), not automations: they must fire every time and cost
 no tokens. `label-guard.yml` enforces rule 12, `basmalah.yml` rule 13,
-`acknowledge.yml` rule 14, and `issue-triage-bridge.yml` rule 11.
+`acknowledge.yml` rule 14, and `agent-triage.yml` rule 11.
 `lifecycle-cleanup.yml` enforces rule 4: `ready` and `in-progress` describe an
 open issue, so both are released when it closes.
 
