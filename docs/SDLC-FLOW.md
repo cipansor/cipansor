@@ -775,6 +775,17 @@ pelanggarannya memerahkan job **Tests** — bukan sekadar konvensi.
   Batas bawah boleh berbentuk rentang (`>=3.22.1 <4`); penjaga membaca batas
   bawahnya saja, karena batas atas adalah pernyataan pemanggil bahwa lini mayor
   paket itu tidak boleh berpindah.
+- **Image PostgreSQL di CI/E2E = image di `docker-compose.yml`.** Service
+  container `postgres` di `.github/workflows/ci.yml` dan
+  `.github/workflows/e2e-tests.yml` harus memakai tag yang sama dengan
+  `docker-compose.yml` (jalur "Recommended Method (Docker Compose)" di
+  [`DEPLOYMENT.md`](DEPLOYMENT.md)). Commit `473664a8` menggerakkan compose ke
+  `postgres:19-alpine` saja, sehingga CI dan E2E menguji PostgreSQL 16 sementara
+  instalasi menjalankan 19 — tiga major di belakang, dan tidak ada yang merah.
+  Yang dibandingkan hanya tag (`postgres:<tag>`), bukan registry atau digest,
+  sehingga penjaga tetap benar bila image compose kelak dipaku `@sha256:…`
+  (#1170) sementara service workflow tetap tag. Penjaganya
+  `apps/api/src/utils/postgres-image-consistency.guard.test.ts`.
 - **Karantina rilis npm ditegakkan Dependabot, bukan pnpm.** `minimumReleaseAge`
   di `pnpm-workspace.yaml` sengaja `0`, bukan bawaan sehari pnpm 12: resolusi
   non-TTY yang harus memilih versi lebih muda dari jendela gagal keras dengan

@@ -926,13 +926,16 @@ describeDb('decommission migration — legacy PT sessions end', () => {
       const { rows } = await db.query<{ id: string; unit_id: string | null }>(
         `SELECT id, unit_id FROM users WHERE id LIKE 'user-pt%' ORDER BY id`
       );
-      expect(rows.map((r) => r.id)).toEqual([
-        'user-pthome-foundation',
-        'user-pthome-nullscoped',
-        'user-pthome-unitvalid',
+      // The server's collation decides where `-` sorts relative to letters, and
+      // PostgreSQL 19's default differs from 16's. Sort here so this asserts the
+      // set of accounts kept, not the database's collation.
+      expect(rows.map((r) => r.id).sort()).toEqual([
         'user-pt-noassign',
         'user-pt-only',
         'user-pt-only2',
+        'user-pthome-foundation',
+        'user-pthome-nullscoped',
+        'user-pthome-unitvalid',
       ]);
       for (const row of rows) {
         expect(row.unit_id).toBeNull();
