@@ -405,21 +405,25 @@ function areaFromDimensions(
 }
 
 /**
- * Angka dari badan permintaan, atau `undefined` bila bukan angka.
+ * Dimensi ruangan dari badan permintaan, sudah dipastikan berupa angka.
  *
  * `length` adalah properti yang juga dimiliki array dan teks, sehingga badan
  * permintaan yang menamai field-nya begitu dapat tiba sebagai hal lain daripada
  * angka (CodeQL: type confusion through parameter tampering). Pemeriksaan tipe
- * di sini menjaga `Math.round(length * width)` dari hasil yang bukan angka.
+ * ditulis sebaris dengan pembacaannya: guard yang dipindah ke fungsi lain tidak
+ * lagi dikenali, dan `Math.round(length * width)` bisa menjadi NaN.
  */
-function requestNumber(value: unknown): number | undefined {
-  return typeof value === 'number' && Number.isFinite(value) ? value : undefined;
+function roomDimensions(data: { length?: unknown; width?: unknown; area?: unknown }) {
+  const length =
+    typeof data.length === 'number' && Number.isFinite(data.length) ? data.length : undefined;
+  const width =
+    typeof data.width === 'number' && Number.isFinite(data.width) ? data.width : undefined;
+  const area = typeof data.area === 'number' && Number.isFinite(data.area) ? data.area : undefined;
+  return { length, width, area };
 }
 
 export async function createRoom(data: CreateRoomInput) {
-  const length = requestNumber(data.length);
-  const width = requestNumber(data.width);
-  const area = areaFromDimensions(length, width, requestNumber(data.area));
+  const { length, width, area } = roomDimensions(data);
 
   return prisma.facilityRoom.create({
     data: {
@@ -431,7 +435,7 @@ export async function createRoom(data: CreateRoomInput) {
       floor: data.floor,
       length,
       width,
-      area: area ?? null,
+      area: areaFromDimensions(length, width, area) ?? null,
       capacity: data.capacity,
       condition: data.condition,
       facilities: data.facilities ?? Prisma.JsonNull,
@@ -446,9 +450,7 @@ export async function createRoom(data: CreateRoomInput) {
 }
 
 export async function updateRoom(id: string, data: UpdateRoomInput) {
-  const length = requestNumber(data.length);
-  const width = requestNumber(data.width);
-  const area = areaFromDimensions(length, width, requestNumber(data.area));
+  const { length, width, area } = roomDimensions(data);
 
   return prisma.facilityRoom.update({
     where: { id },
@@ -460,7 +462,7 @@ export async function updateRoom(id: string, data: UpdateRoomInput) {
       floor: data.floor,
       length,
       width,
-      area,
+      area: areaFromDimensions(length, width, area),
       capacity: data.capacity,
       condition: data.condition,
       facilities: data.facilities === null ? Prisma.JsonNull : data.facilities,
