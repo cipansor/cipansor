@@ -60,7 +60,11 @@ import {
   getLanguageLabel,
 } from "@/hooks/use-muhadatsah";
 import { muhadatsahAccessOf } from "@/lib/muhadatsah-access";
-import { muhadatsahGrade, MUHADATSAH_GRADE_SCALE } from "@cipansor/shared";
+import {
+  muhadatsahGrade,
+  muhadatsahGradeLabel,
+  MUHADATSAH_GRADE_SCALE,
+} from "@cipansor/shared";
 import { useAuthStore } from "@/stores/auth";
 
 // Scoring components for Muhadatsah
@@ -359,9 +363,13 @@ export default function MuhadatsahDetailPage() {
                       {muhadatsah.grade}
                     </Badge>
                   </div>
-                  <p className="mt-2 text-muted-foreground">
-                    {muhadatsahGrade(muhadatsah.totalScore).label}
-                  </p>
+                  {muhadatsahGradeLabel(muhadatsah.grade) && (
+                    // The description follows the stored letter, not today's
+                    // scale: a session graded as C must not read as B.
+                    <p className="mt-2 text-muted-foreground">
+                      {muhadatsahGradeLabel(muhadatsah.grade)}
+                    </p>
+                  )}
                 </div>
 
                 {/* Component Scores */}

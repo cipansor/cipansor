@@ -55,8 +55,8 @@ import {
 } from "@/hooks/use-muhadatsah";
 import { muhadatsahAccessOf } from "@/lib/muhadatsah-access";
 import {
+  muhadatsahEffectiveScore,
   muhadatsahGrade,
-  muhadatsahTotalScore,
   MUHADATSAH_GRADE_SCALE,
 } from "@cipansor/shared";
 import { useAuthStore } from "@/stores/auth";
@@ -139,19 +139,21 @@ export default function EvaluateMuhadatsahPage() {
       return typeof update === "function" ? update(current) : update;
     });
 
-  // The API stores this same number, computed by the same shared function.
-  const sessionScore = useMemo(
+  // The API stores exactly this, computed by the same shared function: a
+  // note-only correction keeps the stored grade, so the preview must show it
+  // too instead of today's scale.
+  const session = useMemo(
     () =>
-      muhadatsahTotalScore({
+      muhadatsahEffectiveScore(muhadatsah, {
         fluencyScore: scores.fluency,
         grammarScore: scores.grammar,
         vocabularyScore: scores.vocabulary,
         pronunciationScore: scores.pronunciation,
       }),
-    [scores],
+    [muhadatsah, scores],
   );
-
-  const sessionGrade = muhadatsahGrade(sessionScore);
+  const sessionScore = session.totalScore;
+  const sessionGrade = session;
 
   const duration =
     durationEdit ?? (muhadatsah?.duration ? String(muhadatsah.duration) : "10");
@@ -478,7 +480,8 @@ export default function EvaluateMuhadatsahPage() {
                   </Badge>
                 </div>
                 <p className="text-sm text-muted-foreground mt-2">
-                  {sessionGrade.label}
+                  {session.label}
+                  {session.stored && " (nilai tersimpan)"}
                 </p>
               </div>
 

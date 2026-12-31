@@ -70,3 +70,78 @@ export function muhadatsahTotalScore(rubric: MuhadatsahRubric): number {
     rubric.pronunciationScore;
   return Math.round(total / 4);
 }
+
+/** The label of a stored grade letter, or `null` when that letter is not on the
+ *  current scale — a session graded under an older table keeps its letter, and
+ *  showing today's description next to it would describe a different grade. */
+export function muhadatsahGradeLabel(
+  grade: string | null | undefined,
+): string | null {
+  if (!grade) return null;
+  return (
+    MUHADATSAH_GRADE_SCALE.find((step) => step.grade === grade)?.label ?? null
+  );
+}
+
+/** A session as it is stored today. */
+export interface MuhadatsahStoredScore {
+  status?: string | null;
+  totalScore?: number | null;
+  grade?: string | null;
+  fluencyScore?: number | null;
+  grammarScore?: number | null;
+  vocabularyScore?: number | null;
+  pronunciationScore?: number | null;
+}
+
+export interface MuhadatsahEffectiveScore {
+  totalScore: number;
+  grade: string;
+  label: string | null;
+  /** The stored total and grade were kept because the rubric did not change. */
+  stored: boolean;
+}
+
+/**
+ * The total and grade a save will leave behind — the one rule the API and the
+ * form share.
+ *
+ * A correction that leaves the four components untouched keeps the score the
+ * session was already given: the thresholds moved since it was graded, and
+ * re-grading a note fix would silently turn a stored C into a B. Anything else
+ * (a changed component, an unscored session) is graded on the current scale.
+ */
+export function muhadatsahEffectiveScore(
+  stored: MuhadatsahStoredScore | null | undefined,
+  rubric: MuhadatsahRubric,
+): MuhadatsahEffectiveScore {
+  const scored =
+    stored?.status === "COMPLETED" &&
+    typeof stored.totalScore === "number" &&
+    typeof stored.grade === "string" &&
+    stored.grade.length > 0;
+  const unchanged =
+    scored &&
+    stored.fluencyScore === rubric.fluencyScore &&
+    stored.grammarScore === rubric.grammarScore &&
+    stored.vocabularyScore === rubric.vocabularyScore &&
+    stored.pronunciationScore === rubric.pronunciationScore;
+
+  if (unchanged) {
+    return {
+      totalScore: stored.totalScore as number,
+      grade: stored.grade as string,
+      label: muhadatsahGradeLabel(stored.grade),
+      stored: true,
+    };
+  }
+
+  const totalScore = muhadatsahTotalScore(rubric);
+  const graded = muhadatsahGrade(totalScore);
+  return {
+    totalScore,
+    grade: graded.grade,
+    label: graded.label,
+    stored: false,
+  };
+}

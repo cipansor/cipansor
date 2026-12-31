@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import {
   MUHADATSAH_GRADE_SCALE,
+  muhadatsahEffectiveScore,
   muhadatsahGrade,
   muhadatsahTotalScore,
 } from "./muhadatsah-grading";
@@ -72,5 +73,49 @@ describe("muhadatsahTotalScore", () => {
       pronunciationScore: 75,
     });
     expect(muhadatsahGrade(total).grade).toBe("B");
+  });
+});
+
+describe("muhadatsahEffectiveScore", () => {
+  const rubric = {
+    fluencyScore: 75,
+    grammarScore: 75,
+    vocabularyScore: 75,
+    pronunciationScore: 75,
+  };
+  const stored = {
+    status: "COMPLETED",
+    totalScore: 75,
+    grade: "C",
+    ...rubric,
+  };
+
+  it("keeps the stored total and grade when the rubric did not change", () => {
+    expect(muhadatsahEffectiveScore(stored, rubric)).toMatchObject({
+      totalScore: 75,
+      grade: "C",
+      label: "Jayyid (Baik)",
+      stored: true,
+    });
+  });
+
+  it("grades on the current scale when a component changes", () => {
+    expect(
+      muhadatsahEffectiveScore(stored, { ...rubric, fluencyScore: 90 }),
+    ).toMatchObject({ totalScore: 79, grade: "B", stored: false });
+  });
+
+  it("grades an unscored session on the current scale", () => {
+    expect(muhadatsahEffectiveScore(null, rubric)).toMatchObject({
+      totalScore: 75,
+      grade: "B",
+      stored: false,
+    });
+  });
+
+  it("has no label for a letter that is not on the scale", () => {
+    expect(
+      muhadatsahEffectiveScore({ ...stored, grade: "Z" }, rubric),
+    ).toMatchObject({ grade: "Z", label: null, stored: true });
   });
 });

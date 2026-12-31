@@ -673,6 +673,9 @@ test.describe("Muhadatsah - Koreksi dan nilai nol", () => {
     await expect(
       summary.locator('[data-slot="badge"]').filter({ hasText: "B" }),
     ).toBeVisible();
+    // The preview reads the stored score through the same rule the API saves
+    // with, so it says so instead of quietly re-grading on today's scale.
+    await expect(summary.getByText("(nilai tersimpan)")).toBeVisible();
 
     const saved = page.waitForResponse(
       (response) =>

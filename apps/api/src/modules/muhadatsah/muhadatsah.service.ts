@@ -3,7 +3,7 @@ import { Errors } from '@/middleware/error';
 import { Prisma } from '@prisma/client';
 import {
   CLASS_ENROLLMENT_STATUS,
-  muhadatsahGrade,
+  muhadatsahEffectiveScore,
   muhadatsahTotalScore,
   STUDENT_STATUS,
 } from '@cipansor/shared';
@@ -353,20 +353,10 @@ export class MuhadatsahService {
       throw Errors.conflict('Cannot evaluate a cancelled muhadatsah');
     }
 
-    // A correction that leaves the rubric untouched keeps the total and grade
-    // the session was scored with: the thresholds changed since, so re-grading
-    // a note fix would silently move a stored C to a B.
+    // The form previews with this same function, so a note-only correction
+    // shows the stored grade it will keep instead of today's scale.
     const scored = record.status === 'COMPLETED' && record.totalScore != null;
-    const rubricUnchanged =
-      scored &&
-      record.fluencyScore === input.fluencyScore &&
-      record.grammarScore === input.grammarScore &&
-      record.vocabularyScore === input.vocabularyScore &&
-      record.pronunciationScore === input.pronunciationScore;
-
-    const totalScore = rubricUnchanged ? record.totalScore! : muhadatsahTotalScore(input);
-    const grade =
-      rubricUnchanged && record.grade != null ? record.grade : muhadatsahGrade(totalScore).grade;
+    const { totalScore, grade } = muhadatsahEffectiveScore(record, input);
 
     // Get evaluator's teacher ID
     const teacher = await prisma.teacher.findFirst({
