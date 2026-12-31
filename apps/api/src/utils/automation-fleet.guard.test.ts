@@ -2168,7 +2168,7 @@ describe('fleet contracts', () => {
     expect(onBlock).toContain('edited');
     expect(onBlock).toContain('issue_comment');
     expect(onBlock).not.toContain('pull_request');
-    expect(wf).toContain("github.event.issue.pull_request == null");
+    expect(wf).toContain('github.event.issue.pull_request == null');
   });
 
   it('states in docs/SDLC-FLOW.md that a PR description edit is not auto-answered', () => {
