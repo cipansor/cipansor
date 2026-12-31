@@ -407,19 +407,24 @@ function areaFromDimensions(
 /**
  * Dimensi ruangan dari badan permintaan, sudah dipastikan berupa angka.
  *
- * `length` adalah properti yang juga dimiliki array dan teks, sehingga badan
- * permintaan yang menamai field-nya begitu dapat tiba sebagai hal lain daripada
- * angka (CodeQL: type confusion through parameter tampering). Pemeriksaan tipe
- * ditulis sebaris dengan pembacaannya: guard yang dipindah ke fungsi lain tidak
- * lagi dikenali, dan `Math.round(length * width)` bisa menjadi NaN.
+ * Badan permintaan JSON dapat tiba sebagai array atau teks, dan keduanya punya
+ * `.length` — membacanya begitu saja lalu menyimpannya sebagai panjang ruangan
+ * adalah type confusion (CodeQL). Karena itu bentuknya dipastikan objek lebih
+ * dulu, lalu tiap dimensi diperiksa sebagai angka; tanpa pemeriksaan itu
+ * `Math.round(length * width)` dapat menjadi NaN.
  */
-function roomDimensions(data: { length?: unknown; width?: unknown; area?: unknown }) {
-  const length =
-    typeof data.length === 'number' && Number.isFinite(data.length) ? data.length : undefined;
-  const width =
-    typeof data.width === 'number' && Number.isFinite(data.width) ? data.width : undefined;
-  const area = typeof data.area === 'number' && Number.isFinite(data.area) ? data.area : undefined;
-  return { length, width, area };
+function roomDimensions(data: unknown) {
+  if (typeof data !== 'object' || data === null || Array.isArray(data)) {
+    throw Errors.badRequest('Badan permintaan harus berupa objek');
+  }
+  const body = data as { length?: unknown; width?: unknown; area?: unknown };
+  const number = (value: unknown) =>
+    typeof value === 'number' && Number.isFinite(value) ? value : undefined;
+  return {
+    length: number(body.length),
+    width: number(body.width),
+    area: number(body.area),
+  };
 }
 
 export async function createRoom(data: CreateRoomInput) {
