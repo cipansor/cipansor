@@ -32,6 +32,7 @@ const WORKFLOWS = resolve(ROOT, '.github', 'workflows');
 const SCRIPT = resolve(ROOT, '.github', 'scripts', 'sdlc-agent.py');
 
 type Step = {
+  if?: string;
   uses?: string;
   run?: string;
   with?: Record<string, string>;
