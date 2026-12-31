@@ -121,9 +121,12 @@ test.describe("Tagihan wali — nominal bukti bayar = sisa yang dibulatkan", () 
     await injectSession(page, parent);
     await gotoAuthedPage(page, "/parent/finance", "Keuangan");
 
+    // The "Daftar Tagihan" card wraps the bill card, so both carry the invoice
+    // number; the bill is the innermost one.
     const card = page
       .locator('[data-slot="card"]')
-      .filter({ hasText: SEN_BILL.invoiceNumber });
+      .filter({ hasText: SEN_BILL.invoiceNumber })
+      .last();
     await expect(card).toBeVisible();
     // Rp 41.667, the whole-rupiah figure the API settles the bill by.
     await expect(card.getByText("Sisa: Rp 41.667")).toBeVisible();
