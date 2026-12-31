@@ -25,20 +25,28 @@ test.describe("Dashboard - Today's WIB quick stats", () => {
   test("renders the values quick-stats returned, not just the card titles", async ({
     page,
   }) => {
-    const quickStats = page.waitForResponse((r) =>
-      r.url().includes("/dashboard-enhancement/quick-stats"),
-    );
-
-    await page.reload();
-    const body = (await (await quickStats).json()) as {
+    type QuickStats = {
       data: { todayAttendance: number; todayMurojaah: number };
     };
+    let body: QuickStats | null = null;
+    // Reading the page's own response body is racy: Playwright drops it when
+    // the document navigates ("No resource with given identifier found"), so
+    // keep a copy while the route is still alive.
+    await page.route("**/dashboard-enhancement/quick-stats*", async (route) => {
+      const response = await route.fetch();
+      body = (await response.json().catch(() => null)) as QuickStats | null;
+      await route.fulfill({ response });
+    });
+
+    await page.reload();
+    await expect.poll(() => body, { timeout: 20_000 }).not.toBeNull();
+    const stats = body as unknown as QuickStats;
 
     const attendance = page
       .locator('[data-slot="card"]')
       .filter({ hasText: "Kehadiran Hari Ini" });
     await expect(
-      attendance.getByText(String(body.data.todayAttendance), {
+      attendance.getByText(String(stats.data.todayAttendance), {
         exact: true,
       }),
     ).toBeVisible({ timeout: 20000 });
@@ -47,7 +55,7 @@ test.describe("Dashboard - Today's WIB quick stats", () => {
       .locator('[data-slot="card"]')
       .filter({ hasText: "Murojaah Hari Ini" });
     await expect(
-      murojaah.getByText(String(body.data.todayMurojaah), { exact: true }),
+      murojaah.getByText(String(stats.data.todayMurojaah), { exact: true }),
     ).toBeVisible();
   });
 });
