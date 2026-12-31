@@ -6,6 +6,7 @@ import * as DormitoryService from '../dormitories/dormitories.service';
 import { recentAnnouncements as announcementsAddressedTo } from '@/modules/announcements';
 import { memorizedJuz } from '@/modules/tahfidz/quran-surahs';
 import { todayWib, wibWeekRange } from '../../utils/wib';
+import { settlementAmount } from '../../utils/invoice-balance';
 import type { Attendance, ParentDashboardData } from '@cipansor/shared';
 
 type StudentParentWithStudent = Awaited<ReturnType<typeof prisma.studentParent.findMany>>[0];
@@ -653,7 +654,13 @@ export class ParentService {
     summary.overdueCount = invoices.filter((inv) => inv.status === 'OVERDUE').length;
 
     return {
-      invoices,
+      // The card and the upload dialog must offer the same figure the server
+      // validates and settles on; computing it in the browser from floats made
+      // a half-rupiah remainder round the wrong way.
+      invoices: invoices.map((invoice) => ({
+        ...invoice,
+        settlementAmount: settlementAmount(invoice).toNumber(),
+      })),
       summary,
     };
   }

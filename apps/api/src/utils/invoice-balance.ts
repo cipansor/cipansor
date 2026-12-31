@@ -43,5 +43,9 @@ export function settlementAmount(invoice: InvoiceBalanceFields): Prisma.Decimal 
  *  differs from the true balance by at most half a rupiah, so anything larger
  *  is a shortfall, not a rounding. */
 export function roundingWriteOff(balanceAfter: Prisma.Decimal): Prisma.Decimal | null {
-  return balanceAfter.abs().lte(0.5) ? balanceAfter : null;
+  // `settlementAmount` rounds half up, so a balance of exactly +0.5 is settled
+  // by the next rupiah and must be written off; -0.5 is an overpayment that
+  // needs no write-off at all. A symmetric `abs() <= 0.5` left the +0.5 case
+  // as a debt the payer could not clear.
+  return balanceAfter.gte(-0.5) && balanceAfter.lt(0.5) ? balanceAfter : null;
 }

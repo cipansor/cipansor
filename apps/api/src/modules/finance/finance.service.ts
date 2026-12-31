@@ -891,7 +891,12 @@ export async function verifyPayment(
       roundingAdjustment: invoice.roundingAdjustment,
     });
     const writeOff = roundingWriteOff(balanceAfter);
-    const newStatus: PaymentStatus = writeOff !== null ? PaymentStatus.PAID : PaymentStatus.PARTIAL;
+    // Settled means nothing is owed: the remainder is either written off as a
+    // rounding, or the payment covered the bill outright. An overpayment beyond
+    // the rounding is not booked as an adjustment, and the bill still closes
+    // instead of reopening as PARTIAL with a negative balance.
+    const settled = writeOff !== null || balanceAfter.lte(0);
+    const newStatus: PaymentStatus = settled ? PaymentStatus.PAID : PaymentStatus.PARTIAL;
 
     await tx.invoice.update({
       where: { id: invoice.id },

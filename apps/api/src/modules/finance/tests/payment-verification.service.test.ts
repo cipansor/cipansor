@@ -273,6 +273,76 @@ describe('settling a bill that carries sen (#1188)', () => {
     const { data } = mocked.invoice.update.mock.calls[0][0];
     expect(data.roundingAdjustment).toBeUndefined();
   });
+
+  it('settles the bill when two approved proofs overpay it', async () => {
+    // Rp 60.000 approved first, then Rp 50.000 against a Rp 100.000 bill: the
+    // invoice owes nothing, so it is PAID and the excess is not booked as a
+    // rounding write-off.
+    mocked.payment.findUnique.mockResolvedValueOnce(
+      paymentInStatus('TU_APPROVED', {
+        tuVerifiedById: 'staff-1',
+        amount: new Prisma.Decimal(50000),
+        invoice: {
+          ...baseInvoice,
+          amount: new Prisma.Decimal(100000),
+          paidAmount: new Prisma.Decimal(60000),
+          roundingAdjustment: new Prisma.Decimal(0),
+        },
+      })
+    );
+
+    await verifyPayment('pay-1', 'FINAL_APPROVE', unitAdmin);
+
+    const { data } = mocked.invoice.update.mock.calls[0][0];
+    expect(data.status).toBe('PAID');
+    expect(data.paidAmount).toEqual(new Prisma.Decimal(110000));
+    expect(data.roundingAdjustment).toBeUndefined();
+  });
+
+  it('does not write off half a rupiah that the payer still owes', async () => {
+    // Rp 100.000,50 owed, settled by Rp 100.001 — a parent who pays Rp 100.000
+    // still owes the rupiah, so the bill stays PARTIAL instead of closing with
+    // a half-rupiah adjustment.
+    mocked.payment.findUnique.mockResolvedValueOnce(
+      paymentInStatus('TU_APPROVED', {
+        tuVerifiedById: 'staff-1',
+        amount: new Prisma.Decimal(100000),
+        invoice: {
+          ...baseInvoice,
+          amount: new Prisma.Decimal('100000.50'),
+          paidAmount: new Prisma.Decimal(0),
+          roundingAdjustment: new Prisma.Decimal(0),
+        },
+      })
+    );
+
+    await verifyPayment('pay-1', 'FINAL_APPROVE', unitAdmin);
+
+    const { data } = mocked.invoice.update.mock.calls[0][0];
+    expect(data.status).toBe('PARTIAL');
+    expect(data.roundingAdjustment).toBeUndefined();
+  });
+
+  it('settles a half-rupiah overpayment by absorbing it', async () => {
+    mocked.payment.findUnique.mockResolvedValueOnce(
+      paymentInStatus('TU_APPROVED', {
+        tuVerifiedById: 'staff-1',
+        amount: new Prisma.Decimal(100001),
+        invoice: {
+          ...baseInvoice,
+          amount: new Prisma.Decimal('100000.50'),
+          paidAmount: new Prisma.Decimal(0),
+          roundingAdjustment: new Prisma.Decimal(0),
+        },
+      })
+    );
+
+    await verifyPayment('pay-1', 'FINAL_APPROVE', unitAdmin);
+
+    const { data } = mocked.invoice.update.mock.calls[0][0];
+    expect(data.status).toBe('PAID');
+    expect(data.roundingAdjustment).toEqual(new Prisma.Decimal('-0.5'));
+  });
 });
 
 describe('verifyPayment state machine', () => {

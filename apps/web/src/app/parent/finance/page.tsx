@@ -71,6 +71,8 @@ interface Invoice {
   paidAmount: number;
   /** Sub-rupiah remainder written off when the bill was settled. */
   roundingAdjustment?: number;
+  /** Whole rupiah that settles the bill, computed by the API. */
+  settlementAmount?: number;
   dueDate: string;
   status: string;
   paymentType: {
@@ -162,8 +164,9 @@ function UploadProofDialog({
       Number(invoice.roundingAdjustment ?? 0)
     : 0;
   // Proofs are whole rupiah too; an old fractional bill is settled by paying
-  // its rounded balance (#1188).
-  const payable = Math.round(remaining);
+  // the amount the API computed, so a half-rupiah remainder cannot round the
+  // other way than the server does (#1188).
+  const payable = invoice?.settlementAmount ?? Math.round(remaining);
 
   useEffect(() => {
     if (invoice) {
@@ -618,13 +621,14 @@ export default function FinancePage() {
                                       // The figure the parent must pay: a bill
                                       // carrying sen is settled in whole rupiah,
                                       // and the upload dialog offers the same.
-                                      Math.round(
-                                        Number(invoice.amount) -
-                                          Number(invoice.paidAmount) -
-                                          Number(
-                                            invoice.roundingAdjustment ?? 0,
-                                          ),
-                                      ),
+                                      invoice.settlementAmount ??
+                                        Math.round(
+                                          Number(invoice.amount) -
+                                            Number(invoice.paidAmount) -
+                                            Number(
+                                              invoice.roundingAdjustment ?? 0,
+                                            ),
+                                        ),
                                     )}
                                   </p>
                                 )}
