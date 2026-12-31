@@ -940,8 +940,9 @@ export default function FacilitiesPage() {
                         </Select>
                       </div>
                       <div className="grid gap-2">
-                        <Label>Cari tanah</Label>
+                        <Label htmlFor="building-land-search">Cari tanah</Label>
                         <Input
+                          id="building-land-search"
                           placeholder="Kode atau alamat tanah"
                           value={landSearch}
                           onChange={(e) => setLandSearch(e.target.value)}

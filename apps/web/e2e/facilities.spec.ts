@@ -52,6 +52,8 @@ test.describe("Fasilitas — tambah tanah, gedung, dan ruang", () => {
   let landId = "";
   let buildingId = "";
   let roomId = "";
+  /** Lands created only to fill the picker's first page (#1232). */
+  const pagedLandIds: string[] = [];
 
   test.beforeAll(async () => {
     test.skip(
@@ -92,6 +94,8 @@ test.describe("Fasilitas — tambah tanah, gedung, dan ruang", () => {
       );
     if (landId)
       await quietly(apiRequest(admin, "DELETE", `/facilities/lands/${landId}`));
+    for (const id of pagedLandIds)
+      await quietly(apiRequest(admin, "DELETE", `/facilities/lands/${id}`));
     if (createdRoomTypeId)
       await quietly(
         apiRequest(
@@ -195,5 +199,56 @@ test.describe("Fasilitas — tambah tanah, gedung, dan ruang", () => {
     // The dialog asked only for dimensions; the stored area is their product.
     expect(Number(room.area)).toBe(48);
     expect(roomTypeId).toBeTruthy();
+  });
+
+  test("bidang tanah di luar halaman pertama tetap bisa dipilih", async ({
+    page,
+  }) => {
+    // The picker used to show only the first 20 lands of the unit, so a unit
+    // with 21 fields had one that could never be chosen (#1232). The dialog now
+    // searches the unit's lands on the server; this proves the 21st is reachable.
+    const units = await apiRequest<{ data: { id: string; name: string }[] }>(
+      admin,
+      "GET",
+      "/units?limit=100",
+    );
+    const unit = units.data[0];
+    const codes = Array.from(
+      { length: 21 },
+      (_, index) => `E2E-TNH-${STAMP}-${String(index + 1).padStart(2, "0")}`,
+    );
+    for (const code of codes) {
+      const created = await apiRequest<{ data: { id: string } }>(
+        admin,
+        "POST",
+        "/facilities/lands",
+        {
+          unitId: unit.id,
+          code,
+          address: `Jl. Halaman Kedua ${code}`,
+          area: 100,
+          ownership: "MILIK_SENDIRI",
+        },
+      );
+      pagedLandIds.push(created.data.id);
+    }
+
+    await loginAs(page, "superAdmin");
+    await page.goto("/facilities");
+    await page.getByRole("tab", { name: "Gedung" }).click();
+    await page.getByRole("button", { name: "Tambah Gedung" }).click();
+    const dialog = page.getByRole("dialog");
+    await dialog.getByRole("combobox").nth(0).click();
+    await page.getByRole("option", { name: unit.name }).first().click();
+
+    const lastCode = codes[codes.length - 1];
+    await dialog.getByRole("combobox").nth(1).click();
+    await expect(page.getByRole("option", { name: lastCode })).toHaveCount(0);
+
+    await dialog.getByLabel("Cari tanah").fill(lastCode);
+    const option = page.getByRole("option", { name: lastCode });
+    await expect(option).toBeVisible({ timeout: 15000 });
+    await option.click();
+    await expect(dialog.getByRole("combobox").nth(1)).toContainText(lastCode);
   });
 });

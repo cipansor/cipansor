@@ -471,7 +471,13 @@ export async function updateRoom(id: string, data: UpdateRoomInput) {
       floor: data.floor,
       length: data.length === null ? null : length,
       width: data.width === null ? null : width,
-      area: data.area === null || clearedDimension ? null : areaFromDimensions(length, width, area),
+      // An explicit area wins, even when a dimension is cleared in the same
+      // request; clearing a dimension only clears the area it would have
+      // derived, never one the caller sent.
+      area:
+        data.area === null
+          ? null
+          : (areaFromDimensions(length, width, area) ?? (clearedDimension ? null : undefined)),
       capacity: data.capacity,
       condition: data.condition,
       facilities: data.facilities === null ? Prisma.JsonNull : data.facilities,

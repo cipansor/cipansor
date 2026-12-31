@@ -213,6 +213,14 @@ describe('POST /facilities — the dialog payloads are accepted', () => {
     expect(data.area).toBeNull();
   });
 
+  it('keeps an explicit area when a dimension is cleared in the same request', async () => {
+    await auth(request(app).put(`/facilities/rooms/${ROOM_ID}`)).send({ length: null, area: 48 });
+
+    const data = prismaMock.facilityRoom.update.mock.calls[0][0].data as Record<string, unknown>;
+    expect(data.length).toBeNull();
+    expect(data.area).toBe(48);
+  });
+
   it('leaves both dimensions alone when the request omits them', async () => {
     await auth(request(app).put(`/facilities/rooms/${ROOM_ID}`)).send({ name: 'Ruang Uji' });
 
