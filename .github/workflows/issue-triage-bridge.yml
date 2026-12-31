@@ -56,12 +56,10 @@
 name: Issue triage bridge
 
 on:
-  issues:
-    types: [labeled, edited, opened]
-  issue_comment:
-    types: [created]
-  schedule:
-    - cron: '17 * * * *' # hourly, off the top of the hour (gate-watch uses :23)
+  # Otomatisnya dipensiunkan 2026-12-30: triase kini berjalan di
+  # `agent-triage.yml`, di runner Actions, tanpa sandbox Cloud dan tanpa kuota
+  # automation. Sisakan jalur manual supaya sweep lama masih bisa diputar
+  # dengan tangan selama masa peralihan.
   workflow_dispatch:
     inputs:
       mode:

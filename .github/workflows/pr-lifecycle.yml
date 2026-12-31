@@ -74,5 +74,9 @@ jobs:
           REPO: ${{ github.repository }}
           PR: ${{ github.event.workflow_run.pull_requests[0].number || github.event.pull_request.number }}
           HEAD_SHA: ${{ github.event.workflow_run.head_sha || github.event.pull_request.head.sha }}
-          OPENHANDS_API_KEY: ${{ secrets.OPENHANDS_API_KEY }}
+          # Gerbang tinjau kini berjalan sebagai workflow `agent-gate.yml` di
+          # runner Actions, jadi `OPENHANDS_API_KEY` sengaja tidak diberikan:
+          # tanpa kunci itu skrip melewati dispatch Cloud dengan pesan yang
+          # jelas, dan tidak ada run automation yang memakan kuota.
+          OPENHANDS_API_KEY: ''
         run: sh .github/scripts/pr-lifecycle.sh "$PR" "$HEAD_SHA"

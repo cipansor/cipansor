@@ -819,6 +819,54 @@ flowchart TD
   SCAN -- "tidak ada" --> OK(["laporan ringkas, tanpa tindakan"])
 ```
 
+## Armada di runner Actions (sejak 2026-12-30)
+
+Triase issue dan gerbang tinjau PR kini berjalan **di dalam runner GitHub
+Actions**, bukan di sandbox OpenHands Cloud.
+
+Sebabnya bukan selera: layanan automation Cloud berhenti tepat setelah sandbox
+disiapkan — plugin tidak pernah dipasang, sandbox berisi nol percakapan, dan
+setiap run berakhir `Timed out: Sandbox not available` setelah 30 menit sambil
+tetap memakan kuota harian. Dua issue uji dan sembilan run pada 2026-12-30
+membuktikan pola itu, termasuk bahwa `enabled=false` tidak menghalangi
+`POST /dispatch`.
+
+Runner Actions adalah sandbox yang dipakai jalur resmi SDK
+(`Conversation(workspace=cwd)`, lihat dokumentasi SDK → *GitHub workflows*),
+repositori ini publik sehingga menit runner standar gratis, dan tidak ada kuota
+OpenHands yang tersentuh. Prompt tetap milik `cipansor/cipansor-bot`; runner
+hanya menambahkan blok `## Dispatch Target` dan `## Event Payload` yang sudah
+menjadi kontrak prompt itu.
+
+| Workflow           | Pemicu                                              | Tugas             |
+| ------------------ | --------------------------------------------------- | ----------------- |
+| `agent-triage.yml` | `issues: opened, edited, labeled` (aktor bukan bot) | `prompts/triase`  |
+| `agent-gate.yml`   | `pull_request_target`: reviewer `cipansor-bot` diminta, atau label `tinjau` | `prompts/gerbang` |
+
+Keduanya `workflow_dispatch` juga, untuk memutar ulang satu sasaran dengan
+tangan. Izin sengaja minimal: `contents: read`, `issues: write`,
+`pull-requests: write` — armada mengomentari, melabeli, dan meninjau; ia tidak
+pernah push dan tidak pernah membuka PR. Komentar tetap datang sebagai
+`cipansor-bot` lewat `secrets.CIPANSOR_BOT_TOKEN`.
+
+Yang perlu ada di repositori: secret **`LLM_API_KEY`** (kunci provider LLM, atau
+kunci proxy LLM OpenHands) dan opsional variabel `SDLC_LLM_MODEL` serta
+`SDLC_LLM_BASE_URL`.
+
+Yang **dipensiunkan** bersamaan dengan ini, supaya tidak ada jalur yang tetap
+men-dispatch run Cloud:
+
+- `issue-triage-bridge.yml` tinggal `workflow_dispatch` (cron dan pemicu issue
+  dicabut); skripnya tetap ada untuk diputar manual selama masa peralihan.
+- `pr-lifecycle.sh` tetap memutuskan kapan gerbang layak jalan dan tetap
+  memasang komentar hasil CI, tetapi `OPENHANDS_API_KEY` tidak lagi diberikan,
+  sehingga cabang dispatch-nya dilewati dengan pesan yang jelas.
+
+Mengembalikan jalur Cloud cukup dengan membalik dua hal: pasang lagi pemicu di
+`issue-triage-bridge.yml` (atau `gh workflow enable`), berikan
+`OPENHANDS_API_KEY` di `pr-lifecycle.yml`, lalu `enabled=true` pada automation
+Cloud-nya — setelah layanan automation terbukti sehat.
+
 ## Armada terjadwal (cron cloud, WIB)
 
 | Waktu        | Automation         | Tugas                                                                                       |
