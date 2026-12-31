@@ -104,5 +104,13 @@ describe('year-over-year comparison bounds the whole WIB calendar year', () => {
     expect(invoice[0].createdAt.gte.toISOString()).toBe('2026-12-31T17:00:00.000Z');
     expect(invoice[1].createdAt.gte.toISOString()).toBe('2025-12-31T17:00:00.000Z');
     expect(invoice[1].createdAt.lte.toISOString()).toBe('2026-12-31T16:59:59.999Z');
+
+    // The attendance end bound is the stored day of the WIB clock, so it is
+    // 1 January even though UTC is still 31 December.
+    const attendance = bounds(prismaMock.attendance.groupBy);
+    expect(attendance[0].date.gte.toISOString()).toBe('2027-01-01T00:00:00.000Z');
+    expect(attendance[0].date.lte.toISOString()).toBe('2027-01-01T00:00:00.000Z');
+    expect(attendance[1].date.gte.toISOString()).toBe('2026-01-01T00:00:00.000Z');
+    expect(attendance[1].date.lte.toISOString()).toBe('2026-12-31T00:00:00.000Z');
   });
 });
