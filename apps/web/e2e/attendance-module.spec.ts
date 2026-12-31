@@ -5,6 +5,35 @@ import {
   fillForm,
 } from "./helpers/page-helpers";
 import { LoginPage } from "./page-objects";
+import { SEED_USERS, apiLogin, apiRequest } from "./helpers/auth-api";
+
+/**
+ * These tests save a real register as the super admin, for whichever class the
+ * select offers first. `attendance-recording` asserts that the wali kelas's
+ * first save of the day *creates* the rows of SD 1A, so a row left here makes
+ * that save an update and fails it. Clear the super admin's marks for today
+ * once each test is done.
+ */
+const clearTodaysMarks = async () => {
+  const session = await apiLogin(SEED_USERS.superAdmin);
+  const today = new Date().toLocaleDateString("en-CA", {
+    timeZone: "Asia/Jakarta",
+  });
+  const rows = (
+    await apiRequest<{ data: { id: string; recordedBy?: { id: string } }[] }>(
+      session,
+      "GET",
+      `/attendance?date=${today}&limit=100`,
+    )
+  ).data;
+  for (const row of rows) {
+    if (row.recordedBy?.id === session.user.id) {
+      await apiRequest(session, "DELETE", `/attendance/${row.id}`).catch(
+        () => undefined,
+      );
+    }
+  }
+};
 
 /**
  * Attendance Module E2E Tests
@@ -12,6 +41,10 @@ import { LoginPage } from "./page-objects";
  */
 
 test.describe("Attendance - Daily Marking", () => {
+  test.afterEach(async () => {
+    await clearTodaysMarks().catch(() => undefined);
+  });
+
   test.beforeEach(async ({ page }) => {
     const login = new LoginPage(page);
     await login.goto();

@@ -435,6 +435,9 @@ test.describe("Kalender Akademik — hapus satu kemunculan atau seluruh rangkaia
       await singleDialog.getByLabel(/Hanya agenda ini/).check();
       await singleDialog.getByRole("button", { name: "Hapus" }).click();
       await expect(rows).toHaveCount(2, { timeout: 15000 });
+      // The dialog's overlay outlives the close for its exit animation, and a
+      // click that lands on it never reaches the trigger underneath.
+      await expect(singleDialog).toHaveCount(0);
       expect(await remaining(session, title)).toHaveLength(2);
 
       // The whole series.

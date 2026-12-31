@@ -98,6 +98,19 @@ const registerOf = async (classId: string, session = admin) =>
 const followers: AuthSession[] = [];
 const followUpClasses: string[] = [];
 
+/**
+ * Every record of one class's register today, whoever wrote it. `purge` below
+ * only removes what this file's own accounts wrote, and `attendance-module`
+ * saves a register as the super admin for whichever class its select offers
+ * first — so SD 1A's day can hold a row this file does not recognise, and the
+ * first save would then *update* instead of create.
+ */
+const clearRegister = async (classId: string) => {
+  for (const row of await registerOf(classId)) {
+    await apiRequest(admin, "DELETE", `/attendance/${row.id}`);
+  }
+};
+
 /** Today's records of the classes written by the accounts in this file. */
 const purge = async () => {
   const writers = new Set(
@@ -162,6 +175,7 @@ test.afterAll(async () => {
 test("the wali kelas takes the register (Mengajar → Absensi → Isi Absensi Harian)", async ({
   page,
 }) => {
+  await clearRegister(class1A);
   await injectSession(page, wali);
   await page.goto("/attendance");
   await page.getByRole("link", { name: "Isi Absensi Harian" }).click();
