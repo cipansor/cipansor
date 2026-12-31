@@ -40,6 +40,7 @@ vi.mock('@/lib/prisma', () => ({ prisma: prismaMock }));
 import { verifyToken } from '@/lib/jwt';
 import { errorHandler } from '@/middleware/error';
 import facilitiesRoutes from '../facilities.routes';
+import { createRoom } from '../facilities.service';
 
 const app = express();
 app.use(express.json());
@@ -177,6 +178,24 @@ describe('POST /facilities — the dialog payloads are accepted', () => {
 
     const data = prismaMock.facilityRoom.create.mock.calls[0][0].data as Record<string, unknown>;
     expect(data.area).toBe(50);
+  });
+
+  /**
+   * `length` is also a property of arrays and strings, so a body that reaches
+   * the service unvalidated can carry something that is not a number. The
+   * product must not become NaN.
+   */
+  it('ignores a dimension that is not a number instead of storing NaN', async () => {
+    await createRoom({
+      ...ROOM_PAYLOAD,
+      length: ['8'],
+      width: { toString: () => '6' },
+    } as never);
+
+    const data = prismaMock.facilityRoom.create.mock.calls[0][0].data as Record<string, unknown>;
+    expect(data.length).toBeUndefined();
+    expect(data.width).toBeUndefined();
+    expect(data.area).toBeNull();
   });
 
   it('still rejects a payload that drops the required code (400)', async () => {

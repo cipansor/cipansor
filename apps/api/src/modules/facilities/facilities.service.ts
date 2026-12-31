@@ -404,7 +404,23 @@ function areaFromDimensions(
   return undefined;
 }
 
+/**
+ * Angka dari badan permintaan, atau `undefined` bila bukan angka.
+ *
+ * `length` adalah properti yang juga dimiliki array dan teks, sehingga badan
+ * permintaan yang menamai field-nya begitu dapat tiba sebagai hal lain daripada
+ * angka (CodeQL: type confusion through parameter tampering). Pemeriksaan tipe
+ * di sini menjaga `Math.round(length * width)` dari hasil yang bukan angka.
+ */
+function requestNumber(value: unknown): number | undefined {
+  return typeof value === 'number' && Number.isFinite(value) ? value : undefined;
+}
+
 export async function createRoom(data: CreateRoomInput) {
+  const length = requestNumber(data.length);
+  const width = requestNumber(data.width);
+  const area = areaFromDimensions(length, width, requestNumber(data.area));
+
   return prisma.facilityRoom.create({
     data: {
       unitId: data.unitId,
@@ -413,9 +429,9 @@ export async function createRoom(data: CreateRoomInput) {
       code: data.code,
       name: data.name,
       floor: data.floor,
-      length: data.length,
-      width: data.width,
-      area: areaFromDimensions(data.length, data.width, data.area) ?? null,
+      length,
+      width,
+      area: area ?? null,
       capacity: data.capacity,
       condition: data.condition,
       facilities: data.facilities ?? Prisma.JsonNull,
@@ -430,6 +446,10 @@ export async function createRoom(data: CreateRoomInput) {
 }
 
 export async function updateRoom(id: string, data: UpdateRoomInput) {
+  const length = requestNumber(data.length);
+  const width = requestNumber(data.width);
+  const area = areaFromDimensions(length, width, requestNumber(data.area));
+
   return prisma.facilityRoom.update({
     where: { id },
     data: {
@@ -438,9 +458,9 @@ export async function updateRoom(id: string, data: UpdateRoomInput) {
       code: data.code,
       name: data.name,
       floor: data.floor,
-      length: data.length,
-      width: data.width,
-      area: areaFromDimensions(data.length, data.width, data.area),
+      length,
+      width,
+      area,
       capacity: data.capacity,
       condition: data.condition,
       facilities: data.facilities === null ? Prisma.JsonNull : data.facilities,
